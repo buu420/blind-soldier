@@ -4,7 +4,9 @@ using System.Reflection;
 using Ff7.Accessibility.Core;
 using Ff7.Accessibility.LegacyLayout;
 using Ff7.Accessibility.Reloaded;
+using Ff7.Accessibility.Runtime.Abstractions;
 using Ff7.Accessibility.Steam2026X64;
+using Ff7.Accessibility.Steam2026X64.Runtime;
 using Ff7.Accessibility.Steam2026X64.Runtime.Field;
 using Ff7.Accessibility.Steam2026X64.Runtime.Input;
 using Reloaded.Hooks;
@@ -60,8 +62,124 @@ internal static class Steam2026NativeDirectionalInputTests
         TheRealGuestWritePathLandsInTheGamesOwnPage();
         TheProductionDetourInstallsOverARealNativeFunction();
         AutowalkUsesTheNativeSink();
+        CondorJumpUsesTheNativeKeyboard();
         BikeSteeringStaysInTheNativeKeyboardBeyondTheLease();
         BikeSteeringOnlyRenewsSuccessfulOwnedInput();
+    }
+
+    private static void CondorJumpUsesTheNativeKeyboard()
+    {
+        foreach (var hash in new[] { Steam2026Fingerprint.SupportedSha256, Steam2026Fingerprint.GogSha256 })
+        {
+            ReplayCondorJump(hash, mode: 1, cursorAddress: 0x00CBCCC0);
+            ReplayCondorJump(hash, mode: 3, cursorAddress: 0x00C75268);
+        }
+    }
+
+    private static void ReplayCondorJump(string hash, int mode, uint cursorAddress)
+    {
+        var fixture = FieldObservationFixture.CreatePopulated();
+        var fingerprint = new Steam2026FingerprintResult(
+            new RuntimeIdentity(Steam2026Fingerprint.SupportedRuntimeId,
+                Path.GetFullPath("FFVII.exe"), hash, true, ""),
+            true, string.Empty);
+        foreach (var page in new uint[]
+                 {
+                     0x00901000, 0x00C60000, 0x00C62000, 0x00C72000, 0x00C74000,
+                     0x00C75000, 0x00CBC000, 0x00CBD000, 0x00CBE000
+                 })
+        {
+            fixture.Write(page, new byte[0x1000]);
+        }
+
+        const int module = 9;
+        const byte remappedDown = 0xD0;
+        const short targetY = 650;
+        WriteInt(0x00C74C50, mode);
+        WriteInt(0x00C625D4, 2); // A running battle has already initialized.
+        WriteInt(0x00C60AA4, 1); // One loaded collision record.
+        WriteInt(0x00C60AD0, 1);
+        WriteInt(0x00C60AE8, 700);
+        WriteShort(0x00C752B4, 1);
+        fixture.WriteByte(FieldPositionReader.AddressCurrentModule, module);
+        WriteShort(0x00CBCCC0, 230);
+        WriteShort(0x00CBCCC2, 445);
+        WriteShort(0x00C75268, 230);
+        WriteShort(0x00C7526A, 445);
+        WriteShort(0x00CBCCD8, 1); // Ally slot 0 is allocated.
+        WriteShort(0x00CBCCDE, 1); // Fighter.
+        fixture.Write(0x00CBCCE8, [200, 200, 30]);
+        WriteShort(0x00CBCD20, 230);
+        WriteShort(0x00CBCD22, targetY);
+        fixture.Write(ControlTable, new byte[ControlTableLength]);
+        WriteInt(ControlTable + 0x64 + 14 * 4, remappedDown);
+
+        var now = Start;
+        Steam2026ResearchObservationPump? pump = null;
+        var sink = new Steam2026NativeDirectionalInputSink(
+            now: () => now, deliveryIsAllowed: () => pump?.MayDeliverCondorInputNow == true);
+        var native = new WritableFakeNativeMemory(fixture.Native);
+        var addressSpace = ValidatedTranslatedX86AddressSpaceFactory.Create(
+            fingerprint, FieldObservationFixture.ModuleBase, native, native);
+        using var hook = Steam2026NativeDirectInputKeyboardHook.CreateForOverlayTest(
+            sink, addressSpace, addressSpace, (_, _, _) =>
+            {
+                fixture.Write(Keyboard, new byte[StateLength]);
+                return 0;
+            }, () => now);
+        pump = new Steam2026ResearchObservationPump(fingerprint,
+            FieldObservationFixture.ModuleBase, fixture.Native, TimeSpan.FromMilliseconds(100),
+            new AccessibilityConfig(), sink);
+
+        try
+        {
+            var opening = pump.ObserveCondorBattle(module, false, now,
+                [CondorNavigationAction.NextTarget, CondorNavigationAction.JumpToTarget]);
+            Equal(true, opening.Any(line => line.Text == "Moving."),
+                $"the Fort Condor navigator accepts a jump in mode {mode}");
+
+            for (var frame = 1; frame <= 8; frame++)
+            {
+                now += TimeSpan.FromMilliseconds(100);
+                _ = pump.ObserveCondorBattle(module, false, now);
+                Equal((byte)0x80, KeyboardState(), $"the game sees remapped Down on frame {frame}");
+                WriteInt(0x00C72E80, 0x4000); // Acknowledgement from the game update.
+                WriteShort(cursorAddress + 2, (short)(445 + frame * 5));
+            }
+
+            if (mode == 3)
+            {
+                WriteInt(0x00C625E0, CondorBattleSnapshot.PauseModalState);
+                Equal((byte)0, KeyboardState(), "a pause stops delivery on the game's next poll");
+                now += TimeSpan.FromMilliseconds(100);
+                _ = pump.ObserveCondorBattle(module, false, now);
+                WriteInt(0x00C625E0, 0);
+                Equal((byte)0, KeyboardState(), "closing the pause does not restart the cancelled jump");
+            }
+            else
+            {
+                WriteShort(cursorAddress + 2, targetY);
+                now += TimeSpan.FromMilliseconds(100);
+                var arrived = pump.ObserveCondorBattle(module, false, now);
+                Equal(true, arrived.Any(line => line.Text == "Moving stopped."), "arrival is spoken");
+                Equal((byte)0, KeyboardState(), "arrival releases the native keyboard hold");
+            }
+        }
+        finally
+        {
+            pump.ResetCondorBattle();
+        }
+
+        byte KeyboardState()
+        {
+            Equal(0, hook.InvokeForTest(Device, StateLength, Keyboard), "the game's keyboard poll succeeds");
+            return addressSpace.TryReadByte(Keyboard + remappedDown, out var value)
+                ? value
+                : throw new InvalidOperationException("The game's keyboard buffer is unreadable.");
+        }
+
+        void WriteInt(uint address, int value) => fixture.Write(address, BitConverter.GetBytes(value));
+        void WriteShort(uint address, short value) => fixture.Write(address, BitConverter.GetBytes(value));
     }
 
     private static void BikeSteeringStaysInTheNativeKeyboardBeyondTheLease()

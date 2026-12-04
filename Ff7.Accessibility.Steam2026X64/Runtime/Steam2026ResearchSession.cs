@@ -622,7 +622,10 @@ internal sealed class Steam2026ResearchSession : IDisposable
         // character command, so the presses reached the player's screen reader instead.
         var directionalInput = new Steam2026NativeDirectionalInputSink(
             foregroundInput.IsCurrentProcessForeground,
-            deliveryIsAllowed: () => !modSettingsMenu.IsOpen && (submarineMission?.MayDeliverInputNow ?? true));
+            deliveryIsAllowed: () => resumeGate.IsSet && !cancellation.IsCancellationRequested &&
+                !modSettingsMenu.IsOpen &&
+                (submarineMission?.MayDeliverInputNow ?? true) &&
+                (pump?.MayDeliverCondorInputNow ?? true));
         Steam2026NativeDirectInputKeyboardHook? directionalInputHook = null;
         var nextDirectionalInputAttemptUtc = DateTime.MinValue;
         var navigationProgressController = new NavigationProgressController(
@@ -1027,6 +1030,7 @@ internal sealed class Steam2026ResearchSession : IDisposable
                             TimeSpan.FromMilliseconds(
                                 Math.Max(100, config.FieldMessageStableMs)),
                             config,
+                            directionalInput,
                             log);
                         var candidateMenuReader = new Steam2026MenuObservationReader(
                             fingerprint,
@@ -2335,7 +2339,12 @@ avigationield_zone_transition.wav"),
                         var condorIsForeground =
                             isHostForeground &&
                             frame.Lifecycle.IsForeground &&
-                            !frame.Lifecycle.IsShuttingDown;
+                            !frame.Lifecycle.IsShuttingDown &&
+                            !modSettingsMenu.IsOpen;
+                        if (!condorIsForeground)
+                        {
+                            pump.CancelCondorCursorInput("Fort Condor lost input ownership");
+                        }
                         var condorIsActive =
                             frame.Lifecycle.ModuleId == CondorBattleStateReader.CondorModule;
 
@@ -2385,6 +2394,7 @@ avigationield_zone_transition.wav"),
                     }
                     catch (Exception ex)
                     {
+                        pump.CancelCondorCursorInput("Fort Condor observation fault");
                         LogRuntimeFault(
                             $"Native Fort Condor battle reader will retry: {ex.Message}",
                             now,
@@ -2800,6 +2810,7 @@ avigationield_zone_transition.wav"),
                 }
                 else if (pump is not null)
                 {
+                    pump.CancelCondorCursorInput("runtime frame unreadable");
                     submarineMission?.Reset();
                     battleArenaScreenTracker.Reset();
                     footstepCoordinator?.Reset();

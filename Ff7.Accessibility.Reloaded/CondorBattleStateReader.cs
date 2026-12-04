@@ -448,6 +448,11 @@ public sealed class CondorBattleStateReader
                confirmedSlot == reportUnitSlot;
     }
 
+    internal bool IsCursorInputActive(int interactionMode) =>
+        memory.TryReadByte((uint)FieldPositionReader.AddressCurrentModule, out var module) &&
+        module == CondorModule &&
+        TryConfirmInterfaceAnchors(interactionMode, modalState: 0, reportState: 0);
+
     private bool TryConfirmInterfaceAnchors(
         int interactionMode,
         int modalState,

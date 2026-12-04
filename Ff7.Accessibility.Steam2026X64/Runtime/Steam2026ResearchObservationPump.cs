@@ -3,6 +3,7 @@ using Ff7.Accessibility.Reloaded;
 using Ff7.Accessibility.Runtime.Abstractions;
 using Ff7.Accessibility.Steam2026X64.Runtime.Dialogue;
 using Ff7.Accessibility.Steam2026X64.Runtime.Field;
+using Ff7.Accessibility.Steam2026X64.Runtime.Input;
 using Ff7.Accessibility.Steam2026X64.Runtime.Lifecycle;
 using Ff7.Accessibility.Steam2026X64.Runtime.Menus;
 
@@ -24,6 +25,8 @@ internal sealed class Steam2026ResearchObservationPump
     private readonly CondorBattleStateReader condorBattleReader;
     private readonly CondorBattleSpeechTracker condorBattleSpeechTracker;
     private readonly CondorCursorSteering condorCursorSteering;
+    private readonly Steam2026NativeDirectionalInputSink directionalInput;
+    private int condorInputMode;
 
     /// <summary>
     /// Navigation presses seen between two state readings, held until there is a
@@ -61,12 +64,14 @@ internal sealed class Steam2026ResearchObservationPump
         INativeMemoryReader memory,
         TimeSpan fieldMessageStableWindow,
         AccessibilityConfig config,
+        Steam2026NativeDirectionalInputSink directionalInput,
         Action<string>? log = null)
     {
         ArgumentNullException.ThrowIfNull(config);
         // Held rather than copied, so a toggle the player changes mid-session is seen
         // on the next frame exactly as the legacy runtime sees it.
         this.config = config;
+        this.directionalInput = directionalInput;
         this.log = log ?? (_ => { });
         lifecycleReader = new Steam2026LifecycleObservationReader(
             fingerprint,
@@ -78,14 +83,10 @@ internal sealed class Steam2026ResearchObservationPump
             memory,
             _ => null,
             _ => null);
-        // The writer is handed over only when the host actually supports one, and
-        // it exists for a single purpose: the Fort Condor cursor jump. Everything
-        // else on this address space is a read.
         var translatedAddressSpace = ValidatedTranslatedX86AddressSpaceFactory.Create(
             fingerprint,
             moduleBase,
-            memory,
-            memory as INativeMemoryWriter);
+            memory);
         dialogueReader = new Steam2026FieldDialogueObservationReader(translatedAddressSpace);
         menuGilReader = new MenuGilStateReader(translatedAddressSpace);
         countdownReader = new FieldCountdownReader(translatedAddressSpace);
@@ -105,15 +106,21 @@ internal sealed class Steam2026ResearchObservationPump
             config.EnableCondorBattleLineAnnouncements,
             config.EnableCondorEnemyArrivalAnnouncements);
 
-        // The same shared steering the x86 runtime uses. The jump used to exist
-        // on one executable only; routing both through one implementation is
-        // what stops that happening again. It presses the game's own direction
-        // keys rather than writing the cursor, so it is handed the translated
-        // address space to read the live control table through - the keys are
-        // whatever the player has actually bound, not the arrows.
+        // Use the live guest bindings with the native keyboard overlay. This
+        // host synthesizes the guest's key state from its own logical actions.
         condorCursorSteering = new CondorCursorSteering(
-            HighwayAutoSteeringController.CreateCurrentProcess(translatedAddressSpace),
+            HighwayAutoSteeringController.CreateCurrentProcess(translatedAddressSpace, directionalInput),
             this.log);
+    }
+
+    internal bool MayDeliverCondorInputNow
+    {
+        get
+        {
+            var mode = Volatile.Read(ref condorInputMode);
+            // A modal or module transition can occur before the observer ticks again.
+            return mode == 0 || condorBattleReader.IsCursorInputActive(mode);
+        }
     }
 
     /// <summary>
@@ -189,7 +196,7 @@ internal sealed class Steam2026ResearchObservationPump
             // A jump steered on a stale position is a jump steered blind, and it
             // is holding keys down right now. Told before returning, so it lets
             // go rather than driving on what it last saw.
-            var blind = StepCondorCursorSteering(snapshot: null);
+            var blind = StepCondorCursorSteering(snapshot: null, now);
 
             // A partial read is not a battle state. Saying nothing is right: a
             // fabricated snapshot would announce healthy units as dead. The banked
@@ -213,7 +220,7 @@ internal sealed class Steam2026ResearchObservationPump
         // Stepped before anything is said, so a jump that has just arrived has
         // already released its keys by the time the cursor readout below
         // announces where the cursor came to rest.
-        if (StepCondorCursorSteering(snapshot) is { } steeringSpeech)
+        if (StepCondorCursorSteering(snapshot, now) is { } steeringSpeech)
         {
             lines.Add((steeringSpeech, true));
         }
@@ -286,7 +293,13 @@ internal sealed class Steam2026ResearchObservationPump
         // and enforces the mode/modal/report and held-input gates identically on
         // x86 and x64. This host never injects OK; the controller only owns the
         // four mapped direction keys.
-        return condorCursorSteering.TryBegin(target, snapshot);
+        if (!condorCursorSteering.TryBegin(target, snapshot))
+        {
+            return false;
+        }
+
+        Volatile.Write(ref condorInputMode, snapshot.InteractionMode);
+        return true;
     }
 
     /// <summary>
@@ -294,7 +307,7 @@ internal sealed class Steam2026ResearchObservationPump
     /// null snapshot means this reading could not see the battle at all, which
     /// ends any running jump rather than steering it on a stale position.
     /// </summary>
-    private string? StepCondorCursorSteering(CondorBattleSnapshot? snapshot)
+    private string? StepCondorCursorSteering(CondorBattleSnapshot? snapshot, DateTime now)
     {
         if (!condorCursorSteering.IsSteering)
         {
@@ -302,6 +315,14 @@ internal sealed class Steam2026ResearchObservationPump
         }
 
         var step = condorCursorSteering.Step(snapshot);
+        if (step.Outcome == CondorSteeringOutcome.Steering)
+        {
+            directionalInput.Renew(now);
+        }
+        else
+        {
+            Volatile.Write(ref condorInputMode, 0);
+        }
 
         if (step.Speech is { } speech)
         {
@@ -309,6 +330,13 @@ internal sealed class Steam2026ResearchObservationPump
         }
 
         return step.Speech;
+    }
+
+    internal void CancelCondorCursorInput(string reason)
+    {
+        condorCursorSteering.Cancel(reason);
+        Volatile.Write(ref condorInputMode, 0);
+        pendingNavigation.Clear();
     }
 
     /// <summary>
@@ -320,12 +348,7 @@ internal sealed class Steam2026ResearchObservationPump
         inCondorBattle = false;
         lastCondorBattleReadUtc = DateTime.MinValue;
 
-        // Presses banked for a battle that has ended have nothing left to act on.
-        pendingNavigation.Clear();
-
-        // Before anything else. A jump still running when the battle ends would
-        // be left holding direction keys down in whatever comes next.
-        condorCursorSteering.Cancel("the Fort Condor observation epoch ended");
+        CancelCondorCursorInput("the Fort Condor observation epoch ended");
         condorBattleSpeechTracker.Reset();
 
         // Terrain is cached for one battle. A reset can span a translated
