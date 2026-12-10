@@ -36,6 +36,7 @@ internal static class Steam2026FieldDialogueSpeechStabilityTests
         var gate = new Steam2026FieldDialogueSpeechStabilityGate(StableWindow);
 
         Dispatch(gate, dispatcher, Ask(4, selectedIndex: 0), Timestamp);
+        Equal(true, gate.HasActiveChoices, "the current native ASK retains priority after delivery");
         Equal(2, output.Spoken.Count, "exact ASK prompt and selected choice dispatch without polling delay");
         Equal("What happened?", output.Spoken[0].Text, "exact ASK prompt speech");
         Equal("Buy one, choice 1 of 2", output.Spoken[1].Text, "initial exact ASK selection says it is a choice");
@@ -51,6 +52,7 @@ internal static class Steam2026FieldDialogueSpeechStabilityTests
         Equal(3, output.Spoken.Count, "unchanged native ASK callbacks do not replay the selected choice");
 
         Dispatch(gate, dispatcher, Present(5, "Flower girl Take care."), Timestamp.AddMilliseconds(140));
+        Equal(false, gate.HasActiveChoices, "the native MESSAGE successor ends choice priority");
         Dispatch(gate, dispatcher, Present(5, "Flower girl Take care."), Timestamp.AddMilliseconds(590));
         Equal(4, output.Spoken.Count, "ordinary dialogue remains speakable after the ASK lifecycle");
         Equal("Flower girl Take care.", output.Spoken[3].Text, "ordinary successor speech remains exact");

@@ -1330,21 +1330,23 @@ internal static class Steam2026FieldNavigationRuntimeTests
             Steam2026FieldScriptExitPolicy.Filter(139, 108, passengerCar).Count,
             "later train missions are not rewritten by the first-ride policy");
 
-        var conditionalElevatorExit = new[]
-        {
-            ScriptExit(121, 7, 120, 122, 128, 129)
-        };
+        var elevatorExit = ScriptExit(121, 7, 120, 122, 128, 129);
+        Equal(0, Steam2026FieldScriptExitPolicy.Filter(121, 12, [elevatorExit]).Count,
+            "an unresolved elevator branch has no trustworthy destination");
+        AssertReactorElevatorDestination(12, 122);
+        AssertReactorElevatorDestination(12, 120);
         AssertReactorElevatorDestination(12, 122);
         AssertReactorElevatorDestination(27, 120);
         AssertReactorElevatorDestination(120, 129);
-        AssertReactorElevatorDestination(127, 128);
+        AssertReactorElevatorDestination(120, 128);
 
         void AssertReactorElevatorDestination(int gameMoment, int expectedDestination)
         {
+            // This is the exit left by the native MAPJUMP guard evaluation.
             var filtered = Steam2026FieldScriptExitPolicy.Filter(
                 121,
                 gameMoment,
-                conditionalElevatorExit);
+                [elevatorExit with { DestinationFieldIds = [expectedDestination] }]);
             Equal(1, filtered.Count, $"field 121 exposes one exit at moment {gameMoment}");
             SequenceEqual(
                 [expectedDestination],

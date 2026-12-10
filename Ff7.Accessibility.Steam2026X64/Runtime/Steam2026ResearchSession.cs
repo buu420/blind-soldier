@@ -2439,6 +2439,20 @@ avigationield_zone_transition.wav"),
                     var currentFieldId = frame.Field.Kind == RuntimeDomainUpdateKind.Present
                         ? frame.Field.Value?.FieldId ?? -1
                         : -1;
+                    if (cutsceneDescriptions is not null)
+                    {
+                        var dialogueSpeechActive = config.EnableSpeech &&
+                            config.EnableRuntimeDialogueSpeech &&
+                            isHostForeground && frame.Lifecycle.IsForeground &&
+                            !frame.Lifecycle.IsShuttingDown && !modSettingsMenu.IsOpen;
+                        var hasActiveChoices = dialogueSpeechActive && pump.HasActiveDialogueChoices;
+                        var finishingChoiceSpeech = dialogueSpeechActive && !hasActiveChoices &&
+                            cutsceneDescriptions.IsRoomDescriptionPausedForDialogue &&
+                            output.TryIsSpeaking(out var speaking) && speaking;
+                        cutsceneDescriptions.UpdateRoomDescriptionSpeechPriority(
+                            hasActiveChoices || finishingChoiceSpeech);
+                    }
+
                     var estimatedNarrationProtection = cutsceneDescriptions is not null
                         && cutsceneDescriptions.ShouldQueueDialogue(
                             currentFieldId,

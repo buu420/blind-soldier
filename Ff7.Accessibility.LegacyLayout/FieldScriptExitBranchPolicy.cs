@@ -33,7 +33,6 @@ public static class FieldScriptExitBranchPolicy
             return scriptExits;
         }
 
-        var destination = ResolveReactorElevatorDestination(gameMoment);
         List<FieldNavigationTarget>? resolved = null;
         for (var index = 0; index < scriptExits.Count; index++)
         {
@@ -45,27 +44,18 @@ public static class FieldScriptExitBranchPolicy
             }
 
             resolved ??= new List<FieldNavigationTarget>(scriptExits.Take(index));
-            resolved.Add(target with
+            // jp0's native guards already selected the floor and reactor. An
+            // ambiguous list means the current destination could not be read.
+            if (target.DestinationFieldIds is { Count: 1 } destinations)
             {
-                StableId = $"script-exit:{fieldId}:{target.TriggerEntityId}:{destination}",
-                DestinationFieldIds = [destination]
-            });
+                resolved.Add(target with
+                {
+                    StableId = $"script-exit:{fieldId}:{target.TriggerEntityId}:{destinations[0]}"
+                });
+            }
         }
 
         return resolved ?? scriptExits;
-    }
-
-    private static int ResolveReactorElevatorDestination(int gameMoment)
-    {
-        var isReactor5 = gameMoment >= 117;
-        var elevatorHasTravelledDown = gameMoment is >= 12 and <= 26 or >= 117 and <= 126;
-        return (isReactor5, elevatorHasTravelledDown) switch
-        {
-            (false, false) => 120,
-            (false, true) => 122,
-            (true, false) => 128,
-            (true, true) => 129
-        };
     }
 
     private static bool IsHighwindBridgeExit(FieldNavigationTarget target) =>

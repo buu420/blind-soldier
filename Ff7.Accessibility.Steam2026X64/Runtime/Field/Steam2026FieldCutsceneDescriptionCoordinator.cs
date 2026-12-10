@@ -74,7 +74,7 @@ internal sealed class Steam2026FieldCutsceneDescriptionCoordinator
         if (cutsceneVoice is not null || additionalRecordingProbe is not null)
         {
             speechPriority.AttachRecordingProbe(() =>
-                cutsceneVoice?.IsPlaying == true || additionalRecordingProbe?.Invoke() == true);
+                cutsceneVoice?.IsAudible == true || additionalRecordingProbe?.Invoke() == true);
         }
     }
 
@@ -610,6 +610,19 @@ internal sealed class Steam2026FieldCutsceneDescriptionCoordinator
         }
     }
 
+
+    internal bool IsRoomDescriptionPausedForDialogue => cutsceneVoice?.IsPausedForDialogue == true;
+
+    internal void UpdateRoomDescriptionSpeechPriority(bool shouldPause)
+    {
+        lock (sync)
+        {
+            if (recordedDescriptionIsRoom)
+            {
+                cutsceneVoice?.SetPausedForDialogue(shouldPause);
+            }
+        }
+    }
 
     internal bool CanDescribeRoom(int fieldId) => roomPresentation.IsRoomVisible(fieldId);
 

@@ -25,6 +25,8 @@ internal sealed class Steam2026FieldDialogueSpeechStabilityGate
             : stableWindow;
     }
 
+    internal bool HasActiveChoices => activeCandidate?.SourcePage.Choices.Length > 0;
+
     internal RuntimeDomainUpdate<DialoguePageObservation> Observe(
         RuntimeDomainUpdate<DialoguePageObservation> update,
         DateTime nowUtc)
