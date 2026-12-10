@@ -96,6 +96,7 @@ public sealed class CutsceneVoicePlayer : IDisposable
     private CutsceneVoiceOwner playingOwner;
     private TimeSpan playingDuration;
     private DateTime playingStartedUtc;
+    private DateTime? dialoguePausedAtUtc;
 
     /// <param name="anotherDescriptionIsPlaying">
     /// Whether a film's own recording currently owns the independent device. A field
@@ -131,6 +132,59 @@ public sealed class CutsceneVoicePlayer : IDisposable
             lock (sync)
             {
                 return output?.IsPlaying == true;
+            }
+        }
+    }
+
+    internal bool IsAudible
+    {
+        get
+        {
+            lock (sync)
+            {
+                return output?.IsPlaying == true && dialoguePausedAtUtc is null;
+            }
+        }
+    }
+
+    internal bool IsPausedForDialogue
+    {
+        get
+        {
+            lock (sync)
+            {
+                return output?.IsPlaying == true && dialoguePausedAtUtc.HasValue;
+            }
+        }
+    }
+
+    internal void SetPausedForDialogue(bool paused)
+    {
+        lock (sync)
+        {
+            if (playingOwner != CutsceneVoiceOwner.FieldAction ||
+                output is not IFieldMovieNarrationPause transport ||
+                !output.IsPlaying ||
+                paused == dialoguePausedAtUtc.HasValue ||
+                !transport.SetPaused(paused))
+            {
+                return;
+            }
+
+            var now = utcNow();
+            if (paused)
+            {
+                dialoguePausedAtUtc = now;
+                log("Cutscene description recording paused for dialogue choices.");
+            }
+            else
+            {
+                if (dialoguePausedAtUtc is { } pausedAt && now > pausedAt)
+                {
+                    playingStartedUtc += now - pausedAt;
+                }
+                dialoguePausedAtUtc = null;
+                log("Cutscene description recording resumed.");
             }
         }
     }
@@ -223,6 +277,7 @@ public sealed class CutsceneVoicePlayer : IDisposable
             playingOwner = owner;
             playingDuration = clip.Duration;
             playingStartedUtc = utcNow();
+            dialoguePausedAtUtc = null;
             duration = clip.Duration;
             return CutsceneVoiceResult.Played;
         }
@@ -247,7 +302,7 @@ public sealed class CutsceneVoicePlayer : IDisposable
     {
         lock (sync)
         {
-            if (output?.IsPlaying != true)
+            if (output?.IsPlaying != true || dialoguePausedAtUtc.HasValue)
             {
                 return false;
             }
@@ -307,6 +362,7 @@ public sealed class CutsceneVoicePlayer : IDisposable
 
             SafeDispose(output);
             output = null;
+            dialoguePausedAtUtc = null;
         }
     }
 

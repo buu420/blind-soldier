@@ -373,6 +373,8 @@ internal sealed class Steam2026ResearchObservationPump
     internal void AcknowledgeCountdown(FieldCountdownAnnouncement announcement) =>
         countdownSpeechCoordinator.Acknowledge(announcement);
 
+    internal bool HasActiveDialogueChoices => dialogueSpeechStabilityGate.HasActiveChoices;
+
     internal bool AcknowledgeDialogueSpeech(DialoguePageObservation deliveredPage) =>
         dialogueSpeechStabilityGate.AcknowledgeDelivery(deliveredPage);
 

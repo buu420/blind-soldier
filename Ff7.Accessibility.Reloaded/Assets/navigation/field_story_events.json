@@ -5,7 +5,7 @@
   "scannedGameMomentWrites": 334,
   "navigableGameMomentWrites": 118,
   "unresolvedAutomaticOrIndirectWrites": 219,
-  "definitionCount": 1448,
+  "definitionCount": 1450,
   "definitions": [
     {
       "fieldId": 115,
@@ -443,6 +443,86 @@
       }
     },
     {
+      "fieldId": 120,
+      "kind": "Location",
+      "label": "Press the walkway door button",
+      "entityId": 13,
+      "x": -1699,
+      "y": 4400,
+      "z": -273,
+      "targetGameMoment": -1,
+      "minimumGameMoment": 12,
+      "maximumGameMoment": 13,
+      "priority": 100,
+      "sourceFieldName": "nmkin_1",
+      "sourceEntityName": "drE",
+      "sourceScriptType": "Go",
+      "completesOnArrival": true,
+      "requiredConditions": [
+        {
+          "bank": 1,
+          "address": 225,
+          "mask": 1,
+          "value": 0
+        },
+        {
+          "bank": 5,
+          "address": 2,
+          "mask": 1,
+          "value": 0
+        }
+      ],
+      "triggerLine": {
+        "startX": -1601,
+        "startY": 4400,
+        "startZ": -273,
+        "endX": -1797,
+        "endY": 4400,
+        "endZ": -273
+      },
+      "requiredEnabledLineEntityId": 13,
+      "usesPlayerCollisionRadius": true
+    },
+    {
+      "fieldId": 120,
+      "kind": "Location",
+      "label": "Return to the Reactor 1 elevator",
+      "entityId": -1,
+      "x": -1493,
+      "y": 4516,
+      "z": -271,
+      "targetGameMoment": -1,
+      "minimumGameMoment": 12,
+      "maximumGameMoment": 13,
+      "priority": 100,
+      "sourceFieldName": "nmkin_1",
+      "sourceEntityName": "",
+      "sourceScriptType": "Gateway",
+      "completesOnArrival": true,
+      "requiredConditions": [
+        {
+          "bank": 1,
+          "address": 225,
+          "mask": 1,
+          "value": 0
+        },
+        {
+          "bank": 5,
+          "address": 2,
+          "mask": 1,
+          "value": 1
+        }
+      ],
+      "triggerLine": {
+        "startX": -1566,
+        "startY": 4525,
+        "startZ": -271,
+        "endX": -1421,
+        "endY": 4507,
+        "endZ": -272
+      }
+    },
+    {
       "fieldId": 121,
       "kind": "Location",
       "label": "Leave the elevator toward Reactor 1's main staircase",
@@ -458,6 +538,12 @@
       "sourceEntityName": "jp0",
       "sourceScriptType": "Move",
       "completesOnArrival": true,
+      "requiredCondition": {
+        "bank": 1,
+        "address": 225,
+        "mask": 1,
+        "value": 1
+      },
       "triggerLine": {
         "startX": -174,
         "startY": -68,
@@ -570,14 +656,26 @@
       "x": 86,
       "y": 64,
       "z": 5,
-      "targetGameMoment": 12,
+      "targetGameMoment": -1,
       "minimumGameMoment": 11,
-      "maximumGameMoment": 11,
+      "maximumGameMoment": 13,
       "priority": 100,
       "sourceFieldName": "elevtr1",
       "sourceEntityName": "ele",
       "sourceScriptType": "Main",
       "completesOnArrival": true,
+      "requiredCondition": {
+        "bank": 1,
+        "address": 225,
+        "mask": 1,
+        "value": 0
+      },
+      "completedCondition": {
+        "bank": 1,
+        "address": 225,
+        "mask": 1,
+        "value": 1
+      },
       "completionPlayerTriangles": [
         8
       ]

@@ -12024,7 +12024,8 @@ static void AssertFieldStoryCatalogCoversFullGameAndReactorInteractions()
     var bomb = definitions.Single(definition => definition.Label == "Plant the bomb at the reactor core");
     AssertEqual(14, bomb.MinimumGameMoment, "optional Restore Materia must not be required before planting the bomb");
 
-    var walkwayButton = definitions.Single(definition => definition.Label == "Press the walkway door button");
+    var walkwayButton = definitions.Single(definition =>
+        definition.Label == "Press the walkway door button" && definition.MinimumGameMoment == 11);
     AssertEqual(120, walkwayButton.FieldId, "walkway button field");
     AssertEqual(-1699, walkwayButton.X, "walkway button native line midpoint x");
     AssertEqual(4400, walkwayButton.Y, "walkway button native line midpoint y");
@@ -12598,15 +12599,45 @@ static void AssertFieldStoryCatalogCoversReactor1PipingAndSaveRoom()
         (ReadByte(address + 1) << 8) |
         (ReadByte(address + 2) << 16) |
         (ReadByte(address + 3) << 24);
-    var reader = new FieldStoryTargetReader(ReadInt32Value, _ => 0, ReadByte, definitions, _ => true);
+    const int playerEvent = 0x00780000;
+    var eventPointer = FieldNavigationObjectReader.AddressFieldEventDataPtr;
+    memory[eventPointer + 2] = 0x78;
+    memory[FieldPositionReader.AddressFieldNumModels] = 1;
+    short ReadInt16Value(int address) => address == playerEvent + 0x72 ? (short)16 : (short)0;
+    var reader = new FieldStoryTargetReader(ReadInt32Value, ReadInt16Value, ReadByte, definitions, _ => true);
 
     var elevator = new FieldPositionSnapshot(1, 121, 0, 86, 16, -6, 8, 0);
     var mainStaircase = elevator with { FieldId = 122, X = -682, Y = 308, Z = 1571, TriangleId = 92 };
 
+    const int elevatorFlags = FieldNavigationObjectReader.AddressFieldBankBase + 225;
+    const int walkwayDoorFlag = FieldScriptExitGuards.AddressTemporaryFieldBank + 2;
+    var securityRoom = elevator with { FieldId = 120, X = -1485, Y = 4298, Z = -272, TriangleId = 60 };
+
     WriteUInt16(memory, FieldNavigationObjectReader.AddressFieldBankBase, 12);
+    memory[elevatorFlags] = 0x19;
     var elevatorTargets = reader.ReadTargets(elevator);
     AssertEqual(1, elevatorTargets.Count, "Reactor 1 elevator should expose its post-ride exit");
     AssertEqual("Leave the elevator toward Reactor 1's main staircase", elevatorTargets[0].Label, "post-elevator objective");
+
+    memory[elevatorFlags] = 0x18;
+    elevatorTargets = reader.ReadTargets(elevator);
+    AssertEqual(1, elevatorTargets.Count, "returning upstairs at the same story moment restores the switch");
+    AssertEqual("Stand on the elevator switch plate and press Confirm", elevatorTargets[0].Label,
+        "the switch replaces the downstairs objective after a second press");
+    var upperLandingTargets = reader.ReadTargets(securityRoom);
+    AssertEqual(1, upperLandingTargets.Count, "the closed upper walkway has one Story objective");
+    AssertEqual("Press the walkway door button", upperLandingTargets[0].Label,
+        "a closed upper walkway door is the first step back to the elevator");
+    memory[walkwayDoorFlag] = 1;
+    upperLandingTargets = reader.ReadTargets(securityRoom);
+    AssertEqual(1, upperLandingTargets.Count, "the opened upper walkway has one Story objective");
+    var recovery = upperLandingTargets[0];
+    AssertEqual("Return to the Reactor 1 elevator", recovery.Label, "Story leads back into the lift");
+    AssertEqual((-1493, 4516, -271), (recovery.X, recovery.Y, recovery.Z), "the guide leads to the native gateway");
+
+    memory[elevatorFlags] = 0x19;
+    AssertEqual("Leave the elevator toward Reactor 1's main staircase", reader.ReadTargets(elevator).Single().Label,
+        "pressing the switch again restores the downstairs exit");
     var staircaseTargets = reader.ReadTargets(mainStaircase);
     AssertEqual(1, staircaseTargets.Count, "Reactor 1 main staircase should expose the upper-piping route");
     AssertEqual("Descend Reactor 1's main staircase toward Jessie and the upper piping", staircaseTargets[0].Label, "main-staircase objective");
@@ -12623,6 +12654,7 @@ static void AssertFieldStoryCatalogCoversReactor1PipingAndSaveRoom()
     AssertEqual("Continue past the save point to Reactor 1's core", saveTargets[0].Label, "save-room objective");
 
     WriteUInt16(memory, FieldNavigationObjectReader.AddressFieldBankBase, 27);
+    memory[elevatorFlags] = 0x18;
     staircaseTargets = reader.ReadTargets(mainStaircase);
     AssertEqual(1, staircaseTargets.Count, "Reactor 1 main staircase should expose the escape return");
     AssertEqual("Return up Reactor 1's main staircase to the elevator", staircaseTargets[0].Label, "main-staircase escape objective");

@@ -50,6 +50,8 @@ internal static class Steam2026CutsceneVoiceAdapterTests
         ADeferredCueClipSurvivesAFieldChangeUnderTheSameFilm();
         TheHostBoundariesStopAFieldDescriptionAsWellAsAFilm();
         ADialogueBoxLetsTheStartedClipFinishAndWaitsForIt();
+        AChoicePausesTheRoomRecordingAndItResumesAtTheSamePosition();
+        APausedRoomRecordingEndsWhenTheFieldChanges();
         AHostCancelReleasesTheHeldDialogueImmediately();
         TheHostSuspendsOffForegroundWhenNoFilmIsPlaying();
         TheHostStartsNoDeferredCueOffForegroundAndKeepsIt();
@@ -518,6 +520,42 @@ internal static class Steam2026CutsceneVoiceAdapterTests
             fixture.Coordinator.ShouldQueueDialogue(Gldst, dialogue.AddMilliseconds(1)),
             "and the moment it finishes, the dialogue is released");
         Equal(0, fixture.Clip.Stops, "the clip was never cut short");
+    }
+
+    private static void AChoicePausesTheRoomRecordingAndItResumesAtTheSamePosition()
+    {
+        var room = SpeakingAShortDescription(
+            "room-choice", new FieldCutsceneDescriptionCue(
+                Gldst, 0, 0, 5, "A quiet room.", FieldOpcodeAddressResolver.OpcodeMapNameIndex), 8d);
+        var choiceTime = Timestamp.AddSeconds(1);
+
+        room.Coordinator.UpdateRoomDescriptionSpeechPriority(true);
+        Equal(false, room.Coordinator.ShouldDeferDialogueDelivery(choiceTime),
+            "the visible choice can be spoken before the room clip ends");
+        Equal(true, room.Clip.IsPlaying, "the room clip keeps its playback ownership");
+        Equal(true, room.Clip.Paused, "the device pauses rather than speaking over the choice");
+        Equal(0, room.Clip.Stops, "the interruption preserves the rest of the clip");
+
+        room.Coordinator.UpdateRoomDescriptionSpeechPriority(false);
+        Equal(false, room.Clip.Paused, "the room recording resumes when the choice is finished");
+        Equal(1, room.Clip.Starts, "the interrupted clip never starts over");
+        Equal(true, room.Coordinator.ShouldDeferDialogueDelivery(choiceTime.AddMilliseconds(50)),
+            "ordinary dialogue still waits during the resumed recording");
+    }
+
+    private static void APausedRoomRecordingEndsWhenTheFieldChanges()
+    {
+        var room = SpeakingAShortDescription(
+            "room-choice-transition", new FieldCutsceneDescriptionCue(
+                Gldst, 0, 0, 5, "A quiet room.", FieldOpcodeAddressResolver.OpcodeMapNameIndex), 8d);
+        room.Coordinator.UpdateRoomDescriptionSpeechPriority(true);
+
+        room.Memory.FieldId = Nivl;
+        room.Coordinator.ObserveStableField(Timestamp.AddSeconds(1));
+        room.Coordinator.UpdateRoomDescriptionSpeechPriority(false);
+
+        Equal(false, room.Clip.IsPlaying, "a room recording that was paused still ends on field change");
+        Equal(1, room.Clip.Stops, "leaving the room releases the paused device exactly once");
     }
 
     /// <summary>
@@ -1101,7 +1139,7 @@ internal static class Steam2026CutsceneVoiceAdapterTests
         }
     }
 
-    private sealed class FakeOutput : IFieldMovieNarrationOutput
+    private sealed class FakeOutput : IFieldMovieNarrationOutput, IFieldMovieNarrationPause
     {
         private bool playing;
 
@@ -1110,6 +1148,14 @@ internal static class Steam2026CutsceneVoiceAdapterTests
         public int Stops { get; private set; }
 
         public bool IsPlaying => playing;
+        public bool Paused { get; private set; }
+
+        public bool SetPaused(bool paused)
+        {
+            if (!playing) return false;
+            Paused = paused;
+            return true;
+        }
 
         /// <summary>The clip reaching its own end, which is not a stop.</summary>
         public void Finish() => playing = false;
