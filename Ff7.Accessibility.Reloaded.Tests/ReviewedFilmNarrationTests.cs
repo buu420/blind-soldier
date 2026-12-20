@@ -65,6 +65,68 @@ internal static class ReviewedFilmNarrationTests
         EveryRecordingIsDeclaredInBothRuntimePackages();
         EveryNameMatchesTheInstalledExecutable();
         EveryInstalledRecordingCanBeScheduledAroundDialogue();
+        ReplayOpeningActionsIntoTheirFilms();
+    }
+
+    // Replay the reported collisions using the actual words, clip lengths, cue
+    // schedules and film clocks. Only the audio device and native ticks are simulated.
+    private static void ReplayOpeningActionsIntoTheirFilms()
+    {
+        var assets = Path.Combine(RequireSourceRoot(), "Ff7.Accessibility.Reloaded", "Assets");
+        var manifest = CutsceneVoiceManifest.Parse(File.ReadAllText(
+            Path.Combine(assets, "cutscene-voice", "manifest.json")));
+        var actions = FieldCutsceneDescriptionCatalog.CreateEarlyGameDescriptions();
+        foreach (var (field, at, number, secondsBeforeFilm) in new[]
+                 { (117, 134, 20, 1d), (136, 161, 22, 2.62d), (137, 65, 23, 6d) })
+        {
+            var action = actions.Single(c => c.FieldId == field && c.ByteIndex == at);
+            var track = FieldMovieNarrationPolicy.All.First(t => t.MovieNumber == number);
+            var cues = MovieNarrationCueSchedule.Parse(File.ReadAllText(Path.Combine(
+                assets, "movies", Path.ChangeExtension(track.FileName, ".json"))));
+            var now = Start.AddSeconds(-secondsBeforeFilm);
+            var finish = now;
+            var delivered = new List<string>();
+            CountingOutput? active = null;
+            CutsceneVoicePlayer? voice = null;
+            var fullTrack = new CountingOutput();
+            using var tracker = new FieldMovieNarrationTracker(_ => fullTrack, _ => { }, FieldModule,
+                _ => cues, (owner, reason) => voice?.StopIfOwnedBy(owner, reason),
+                transition => voice?.ContinueAcrossTransition(transition) == true);
+            using var player = voice = new CutsceneVoicePlayer(manifest, clip =>
+            {
+                Equal(true, File.Exists(Path.Combine(assets, "cutscene-voice", clip.FileName)), clip.FileName);
+                finish = now + clip.Duration;
+                return active = new CountingOutput();
+            }, _ => { }, () => tracker.IsPlaying, () => now);
+            Equal(CutsceneVoiceResult.Played, player.TrySpeak(action.Text, CutsceneVoiceOwner.FieldAction, out _),
+                track.Label + " preceding action");
+            if (field != track.FieldId) player.ContinueAcrossTransition("field change");
+
+            var frameCount = (int)Math.Round(track.DurationSeconds * FieldMovieNarrationSample.FramesPerSecond);
+            for (var frame = 0; frame <= frameCount; frame++)
+            {
+                now = Start.AddSeconds(frame / FieldMovieNarrationSample.FramesPerSecond);
+                if (now >= finish) active!.Finish();
+                tracker.Observe(new FieldMovieNarrationSample(frame < frameCount, number, FieldModule,
+                    track.FieldId, Disc: 1, MovieCommand: frame < frameCount ? 4 : 0,
+                    MovieFrame: frame < frameCount ? frame : 0), now);
+                Equal(now < finish, player.IsPlaying, $"{track.Label} frame {frame} preserves the active line");
+                if (tracker.TryDeliverDeferredCue(false,
+                        text => player.TrySpeak(text, CutsceneVoiceOwner.FilmCue, out _) == CutsceneVoiceResult.Played,
+                        out var line))
+                {
+                    Equal(true, frame / FieldMovieNarrationSample.FramesPerSecond >= cues[delivered.Count].Start,
+                        track.Label + " never describes a shot in advance");
+                    delivered.Add(line);
+                }
+            }
+
+            Equal(0, fullTrack.Starts, track.Label + " has no overlapping voices");
+            Equal(true, delivered.SequenceEqual(cues.Select(c => c.Text)), track.Label + " delivers every line once");
+            active!.Finish();
+            Equal(false, player.IsPlaying, track.Label + " releases the voice");
+            Console.WriteLine($"PASS {track.FilmFileName} action and {delivered.Count} recorded cues in order.");
+        }
     }
 
     private static void EveryReviewedAnchorIsRegisteredExactlyOnce()
@@ -1018,6 +1080,7 @@ internal static class ReviewedFilmNarrationTests
         public bool FailStart { get; init; }
         public bool ThrowOnStart { get; init; }
         public bool IsPlaying => playing;
+        public void Finish() => playing = false;
 
         public bool Start(string reason)
         {
