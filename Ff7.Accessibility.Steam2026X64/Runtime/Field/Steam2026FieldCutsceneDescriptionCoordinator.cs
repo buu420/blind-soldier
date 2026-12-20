@@ -29,11 +29,6 @@ internal sealed class Steam2026FieldCutsceneDescriptionCoordinator
         new(FieldCutsceneDescriptionCatalog.CreateAllAreaDescriptions());
     private int currentFieldId = -1;
 
-    // Whether the recording last started for a field cue describes the room itself
-    // rather than something happening in it. It only matters while that recording is
-    // still playing, which is when a field change would otherwise cut it off.
-    private bool recordedDescriptionIsRoom;
-
     internal Steam2026FieldCutsceneDescriptionCoordinator(
         ILegacyAddressSpace addressSpace)
         : this(addressSpace, FieldCutsceneDescriptionCatalog.CreateEarlyGameDescriptions(), useLoadedScriptIdentity: true)
@@ -124,6 +119,13 @@ internal sealed class Steam2026FieldCutsceneDescriptionCoordinator
 
         lock (sync)
         {
+            // The worker drains captured opcodes before observing the stable module.
+            // An opcode from a script that is no longer loaded cannot establish a
+            // field change or cancel a recording accepted while that script was live.
+            var identity = readIdentity?.Invoke();
+            if (compatibleTracker is not null && identity?.FieldId != snapshot.Context.FieldId)
+                return false;
+
             if (currentFieldId != snapshot.Context.FieldId)
             {
                 LeaveField(snapshot.Context.FieldId);
@@ -152,8 +154,7 @@ internal sealed class Steam2026FieldCutsceneDescriptionCoordinator
                 // A reviewed localized prefix starts its films from its own bytes; the film policy
                 // is asked about the English anchor that instruction is, never about raw localized
                 // offsets. Every other identity keeps its raw coordinates.
-                var filmAnchor = LocalizedFieldScriptIdentityPolicy.FilmAnchor(snapshot.Context,
-                    snapshot.Context.Opcode == FieldOpcodeAddressResolver.OpcodeMovieIndex ? readIdentity?.Invoke() : null);
+                var filmAnchor = LocalizedFieldScriptIdentityPolicy.FilmAnchor(snapshot.Context, identity);
                 narration.NoteIngress(
                     filmAnchor.FieldId,
                     filmAnchor.EntityId,
@@ -165,12 +166,7 @@ internal sealed class Steam2026FieldCutsceneDescriptionCoordinator
                     liveSample);
             }
 
-            LoadedFieldScriptIdentity? identity = null;
-            if (compatibleTracker is not null)
-            {
-                identity = ReadSupportedIdentity(snapshot.Context.FieldId);
-                if (identity is null) return false;
-            }
+            if (identity is { } loaded && !AcceptIdentity(loaded)) return false;
             // Classify the reviewed semantic event, but read the actual loaded actor.
             // Echo lastmap Cloud is entity4; the English catalog calls him entity5.
             var actualKey = new FieldCutsceneDescriptionKey(snapshot.Context.FieldId, snapshot.Context.EntityId,
@@ -338,6 +334,19 @@ internal sealed class Steam2026FieldCutsceneDescriptionCoordinator
                 return false;
             }
 
+            // Hand the current line over before looking up the next cue. By now the
+            // previous script can already have disappeared from the native reader.
+            if (module != FieldPositionReader.FieldModule || fieldId != pending.Peek().FieldId)
+            {
+                if (module != FieldPositionReader.FieldModule)
+                    LeaveFieldModule(module);
+                else
+                    LeaveField(fieldId);
+
+                currentFieldId = module == FieldPositionReader.FieldModule ? fieldId : -1;
+                return false;
+            }
+
             // Retain an invisible room for later without starving a native film or
             // action queued behind it. Rotation neither speaks nor spends history.
             var candidates = pending.Count;
@@ -347,6 +356,8 @@ internal sealed class Steam2026FieldCutsceneDescriptionCoordinator
             if (FieldAreaDescriptionHistoryGate.IsRoomCue(pending.Peek()) &&
                 !roomPresentation.IsRoomVisible(pending.Peek().FieldId)) return false;
             var cue = pending.Peek();
+            if (cue.Opcode != FieldOpcodeAddressResolver.OpcodeMovieIndex &&
+                narration?.HasPendingMovieLines == true) return false;
             var deliveryIdentity = compatibleTracker is not null ? ReadSupportedIdentity(cue.FieldId) : null;
             if (compatibleTracker is not null && (deliveryIdentity is null || pending.Count == 0)) return false;
 
@@ -356,24 +367,6 @@ internal sealed class Steam2026FieldCutsceneDescriptionCoordinator
             if (!historyGate.ShouldOffer(cue))
             {
                 pending.Dequeue();
-                return false;
-            }
-
-            if (module != FieldPositionReader.FieldModule
-                || fieldId != cue.FieldId)
-            {
-                if (module != FieldPositionReader.FieldModule)
-                {
-                    LeaveFieldModule(module);
-                }
-                else
-                {
-                    LeaveField(fieldId);
-                }
-
-                currentFieldId = module == FieldPositionReader.FieldModule
-                    ? fieldId
-                    : -1;
                 return false;
             }
 
@@ -389,7 +382,7 @@ internal sealed class Steam2026FieldCutsceneDescriptionCoordinator
             // started. Anything else - no live opportunity, a different native film,
             // a missing asset or a device that will not start - falls through to the
             // ordinary spoken description below.
-            if (narration is not null &&
+            if (cue.Opcode == FieldOpcodeAddressResolver.OpcodeMovieIndex && narration is not null &&
                 TryReadMovieSample(cue.FieldId, out var deliverySample))
             {
                 FieldMovieNarrationStartResult result;
@@ -453,8 +446,9 @@ internal sealed class Steam2026FieldCutsceneDescriptionCoordinator
             TimeSpan? clipDuration;
             try
             {
-                accepted = SpeakDescription(
-                    trySpeak, cue.Text, CutsceneVoiceOwner.FieldAction, out clipDuration);
+                var owner = FieldAreaDescriptionHistoryGate.IsRoomCue(cue)
+                    ? CutsceneVoiceOwner.FieldRoom : CutsceneVoiceOwner.FieldAction;
+                accepted = SpeakDescription(trySpeak, cue.Text, owner, out clipDuration);
             }
             catch
             {
@@ -464,11 +458,6 @@ internal sealed class Steam2026FieldCutsceneDescriptionCoordinator
             if (!accepted)
             {
                 return false;
-            }
-
-            if (clipDuration is not null)
-            {
-                recordedDescriptionIsRoom = FieldAreaDescriptionHistoryGate.IsRoomCue(cue);
             }
 
             pending.Dequeue();
@@ -617,10 +606,7 @@ internal sealed class Steam2026FieldCutsceneDescriptionCoordinator
     {
         lock (sync)
         {
-            if (recordedDescriptionIsRoom)
-            {
-                cutsceneVoice?.SetPausedForDialogue(shouldPause);
-            }
+            cutsceneVoice?.SetPausedForDialogue(shouldPause);
         }
     }
 
@@ -775,7 +761,7 @@ internal sealed class Steam2026FieldCutsceneDescriptionCoordinator
     /// </summary>
     private void LeaveField(int nextFieldId)
     {
-        if (currentFieldId >= 0 && !recordedDescriptionIsRoom)
+        if (currentFieldId >= 0)
         {
             cutsceneVoice?.ContinueAcrossTransition($"field {nextFieldId}");
         }
@@ -810,19 +796,26 @@ internal sealed class Steam2026FieldCutsceneDescriptionCoordinator
         observedPrefix = null;
         speechPriority.Reset();
         cutsceneVoice?.StopIfOwnedBy(CutsceneVoiceOwner.FieldAction, "the field changed");
+        cutsceneVoice?.StopIfOwnedBy(CutsceneVoiceOwner.FieldRoom, "the field changed");
     }
 
     private LoadedFieldScriptIdentity? ReadSupportedIdentity(int fieldId)
     {
-        if (readIdentity?.Invoke() is not { } identity || identity.FieldId != fieldId ||
-            !LocalizedFieldScriptIdentityPolicy.AllowsDescriptions(identity))
+        if (readIdentity?.Invoke() is not { } identity || identity.FieldId != fieldId)
+            return null;
+        return AcceptIdentity(identity) ? identity : null;
+    }
+
+    private bool AcceptIdentity(LoadedFieldScriptIdentity identity)
+    {
+        if (!LocalizedFieldScriptIdentityPolicy.AllowsDescriptions(identity))
         {
             ResetFieldState();
-            return null;
+            return false;
         }
         if (observedPrefix is not null && observedPrefix != identity.ScriptPrefixSha256) ResetFieldState();
         observedPrefix = identity.ScriptPrefixSha256;
-        return identity;
+        return true;
     }
 
     private static bool IsSupportedIngressOpcode(int opcode) =>

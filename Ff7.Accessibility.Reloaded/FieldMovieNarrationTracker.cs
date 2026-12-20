@@ -111,6 +111,9 @@ public sealed class FieldMovieNarrationTracker : IDisposable
     // the film is described through ordinary speech, on the film's own clock.
     private readonly Func<FieldMovieNarrationTrack, IReadOnlyList<MovieNarrationCue>>? readCues;
     private readonly Action<CutsceneVoiceOwner, string>? yieldDescriptionAudio;
+    private readonly Func<string, bool>? continueAction;
+    private long actionOverlapEpisode = -1;
+    private double delayedFinalCueFilmLength;
     private List<MovieNarrationCue>? deferredCues;
     private int deferredIndex;
     private long deferredEpisode = -1;
@@ -147,9 +150,7 @@ public sealed class FieldMovieNarrationTracker : IDisposable
     private int heldByteIndex;
 
     /// <param name="readCues">
-    /// The recording's own cue windows, from the sidecar that ships beside it. Only
-    /// needed for films the game talks over; without it such a film keeps its
-    /// paragraph and loses the rest of its narration, which is the older behaviour.
+    /// The recording's own cue windows, for films sharing time with dialogue or an action.
     /// </param>
     /// <param name="yieldDescriptionAudio">
     /// Takes the shared audio device back from whatever recorded description is using
@@ -161,18 +162,24 @@ public sealed class FieldMovieNarrationTracker : IDisposable
     /// film's timed cues stop being valid, because one of them may already be playing
     /// and would otherwise carry on over the next scene.
     /// </param>
+    /// <param name="continueAction">
+    /// Lets a verified, already audible action finish while the film's separate
+    /// lines wait for the voice. Room and creature descriptions do not qualify.
+    /// </param>
     public FieldMovieNarrationTracker(
         Func<FieldMovieNarrationTrack, IFieldMovieNarrationOutput?> createOutput,
         Action<string> log,
         int fieldModule,
         Func<FieldMovieNarrationTrack, IReadOnlyList<MovieNarrationCue>>? readCues = null,
-        Action<CutsceneVoiceOwner, string>? yieldDescriptionAudio = null)
+        Action<CutsceneVoiceOwner, string>? yieldDescriptionAudio = null,
+        Func<string, bool>? continueAction = null)
     {
         this.createOutput = createOutput;
         this.log = log;
         this.fieldModule = fieldModule;
         this.readCues = readCues;
         this.yieldDescriptionAudio = yieldDescriptionAudio;
+        this.continueAction = continueAction;
     }
 
     /// <summary>
@@ -199,7 +206,41 @@ public sealed class FieldMovieNarrationTracker : IDisposable
     private void YieldFieldDescriptionAudio(string reason)
     {
         YieldDescriptionAudio(CutsceneVoiceOwner.FieldAction, reason);
+        YieldDescriptionAudio(CutsceneVoiceOwner.FieldRoom, reason);
         YieldDescriptionAudio(CutsceneVoiceOwner.SceneTransition, reason);
+    }
+
+    // A continuous track cannot be started late without moving every line off
+    // its shot. Use the individual recordings on the native clock instead.
+    private bool TryFollowAction(FieldMovieNarrationTrack track, string film)
+    {
+        if (readCues is null || continueAction?.Invoke($"the start of {film}") != true)
+            return false;
+
+        var cues = readCues(track);
+        if (cues is not { Count: > 0 }) return false;
+        actionOverlapEpisode = episode;
+        ScheduleCuesLocked(cues, film, "an action description is finishing");
+        return true;
+    }
+
+    private void DropCuesLocked(bool interrupted)
+    {
+        // Until the first cue has been accepted the preceding action can still
+        // be on the device. An explicit skip cancels both sides of that handoff.
+        if (interrupted && deferredCues is not null && deferredIndex == 0 && actionOverlapEpisode == episode)
+            YieldDescriptionAudio(CutsceneVoiceOwner.SceneTransition, "movie playback was interrupted");
+        deferredCues = null;
+    }
+
+    internal bool HasPendingMovieLines
+    {
+        get
+        {
+            lock (sync)
+                return actionOverlapEpisode == episode && deferredCues is not null &&
+                    deferredIndex < deferredCues.Count;
+        }
     }
 
     public bool IsPlaying
@@ -429,7 +470,11 @@ public sealed class FieldMovieNarrationTracker : IDisposable
             // opened. The anchor's paragraph covers the same footage, so reading it
             // as well would describe the scene twice - and the schedule is the better
             // of the two, because it follows the film rather than summarising it.
-            if (EpisodeIsAlreadyDescribed(sample))
+            // The final recorded line can still be finishing when the worker gets
+            // back to the queued movie paragraph. A new start has its own ingress.
+            if (EpisodeIsAlreadyDescribed(sample) ||
+                (pending is null && !sample.MovieActive && actionOverlapEpisode == episode &&
+                 track.FilmFileName == episodeFilm))
             {
                 log($"Field movie narration paragraph dropped ({track.Label}): " +
                     $"{episodeFilm} is already being described.");
@@ -508,9 +553,12 @@ public sealed class FieldMovieNarrationTracker : IDisposable
                 ? FieldMovieNarrationStartResult.Unavailable
                 : FieldMovieNarrationStartResult.DescribesADifferentFilm;
 
-            // The film owns the device from here. A field description still playing
-            // is about the room, not the film now on screen, so it gives way before
-            // the film's own recording opens rather than overlapping it.
+            if (sample.PlaybackIsVerified && runningFilm is not null && TryFollowAction(track, runningFilm))
+            {
+                SettleAnchor(track, episode, "the film is following an action description");
+                return FieldMovieNarrationStartResult.AlreadyDescribed;
+            }
+
             YieldFieldDescriptionAudio($"the film {track.Label} is starting");
 
             IFieldMovieNarrationOutput? candidate;
@@ -616,7 +664,7 @@ public sealed class FieldMovieNarrationTracker : IDisposable
             if (deferredCues is not null && !EpisodeStateIsStillValid(deferredEpisode, sample))
             {
                 log("Field movie narration deferred cues dropped: the film they describe is gone.");
-                deferredCues = null;
+                DropCuesLocked(interrupted: !IsOrdinaryMovieEnd(sample));
             }
 
             // A cue already handed to the recorded voice is checked separately, and
@@ -625,7 +673,8 @@ public sealed class FieldMovieNarrationTracker : IDisposable
             // dropped here, it is nulled when a new film starts, and it is nulled
             // when the last cue has been taken - and in every one of those cases the
             // clip is still on the device with nothing watching it.
-            if (filmCueAudioEpisode >= 0 && !EpisodeStateIsStillValid(filmCueAudioEpisode, sample))
+            if (filmCueAudioEpisode >= 0 && !EpisodeStateIsStillValid(filmCueAudioEpisode, sample) &&
+                !CanFinishLastLine(sample))
             {
                 filmCueAudioEpisode = -1;
                 YieldDescriptionAudio(
@@ -761,6 +810,10 @@ public sealed class FieldMovieNarrationTracker : IDisposable
                 // said for, so the next native tick that shows a different film can
                 // take the device back.
                 filmCueAudioEpisode = episode;
+                delayedFinalCueFilmLength = actionOverlapEpisode == episode &&
+                    deferredIndex == deferredCues.Count && position > cue.Start
+                    ? FieldMovieNarrationPolicy.All.FirstOrDefault(t => t.FilmFileName == episodeFilm).DurationSeconds
+                    : 0;
                 log($"Field movie narration cue at {cue.Start:0.#}s spoken at {position:0.#}s.");
                 return true;
             }
@@ -823,34 +876,13 @@ public sealed class FieldMovieNarrationTracker : IDisposable
         // film that comes up mid-conversation goes straight to deferred cues too.
         if (dialogueIsOnScreen || !startFromTheTop)
         {
-            var cues = readCues?.Invoke(track);
-            if (cues is { Count: > 0 })
-            {
-                deferredCues = [.. cues];
-                deferredEpisode = episode;
-                deferredIndex = 0;
-                while (deferredIndex < deferredCues.Count &&
-                       deferredCues[deferredIndex].End <= episodePositionSeconds)
-                {
-                    deferredIndex++;
-                }
-
-                log($"Field movie narration described from cues ({film}) at " +
-                    $"{episodePositionSeconds:0.#}s: " +
-                    (dialogueIsOnScreen ? "dialogue is on screen" : "the film is already under way") +
-                    $"; {deferredCues.Count - deferredIndex} cue(s) to come.");
-            }
-            else
-            {
-                log($"Field movie narration has no cue schedule for {film}; " +
-                    "it cannot be described from part-way through.");
-            }
-
-            Settle(episode, $"{film}: not started from the beginning");
+            DescribeFromCuesLocked(track, film,
+                dialogueIsOnScreen ? "dialogue is on screen" : "the film is already under way");
             return;
         }
 
-        // Same rule on the path that needs no anchor at all.
+        if (TryFollowAction(track, film)) return;
+
         YieldFieldDescriptionAudio($"the film {film} is starting");
 
         IFieldMovieNarrationOutput? candidate;
@@ -956,6 +988,23 @@ public sealed class FieldMovieNarrationTracker : IDisposable
         episodeFilm is not null &&
         ResolveFilmAtSample(sample) == episodeFilm;
 
+    // FUN_0040B27B clears the active flag at the end of playback. Command 0x14
+    // is a separate stop request, and command 3 is already opening another film.
+    private bool IsOrdinaryMovieEnd(FieldMovieNarrationSample sample) =>
+        sample.CurrentModule == fieldModule && !sample.MovieActive && sample.MoviesSkipped == 0 &&
+        sample.MovieCommand is 0 or FieldMovieNarrationSample.CommandStartMovie;
+
+    // The last line can run a little past the picture when a preceding action
+    // took the first few seconds. Require evidence that playback reached the
+    // actual end. Keep the clip film-owned so a skip or replacement revokes it.
+    private bool CanFinishLastLine(FieldMovieNarrationSample sample)
+    {
+        // Allow for polling between frames at the very end of a 15 fps film.
+        const double finalFrames = 6 / FieldMovieNarrationSample.FramesPerSecond;
+        return delayedFinalCueFilmLength > 0 && filmCueAudioEpisode == episode && IsOrdinaryMovieEnd(sample) &&
+            episodePositionSeconds >= delayedFinalCueFilmLength - finalFrames;
+    }
+
     /// <summary>
     /// Describes a film through its cue schedule rather than its recording, from
     /// wherever the film has got to. Used when there is no recording to play, when
@@ -979,6 +1028,11 @@ public sealed class FieldMovieNarrationTracker : IDisposable
             return;
         }
 
+        ScheduleCuesLocked(cues, film, why);
+    }
+
+    private void ScheduleCuesLocked(IReadOnlyList<MovieNarrationCue> cues, string film, string why)
+    {
         deferredCues = [.. cues];
         deferredEpisode = episode;
         deferredIndex = 0;
@@ -1073,7 +1127,7 @@ public sealed class FieldMovieNarrationTracker : IDisposable
             // Losing the foreground or being unloaded is not the game pausing for a
             // line of dialogue: the deferred cues would be spoken against a clock
             // that no longer matches anything on screen.
-            deferredCues = null;
+            DropCuesLocked(interrupted: true);
             filmCueAudioEpisode = -1;
             YieldDescriptionAudio(CutsceneVoiceOwner.FilmCue, reason.ToString());
             StopLocked(reason);
@@ -1126,8 +1180,8 @@ public sealed class FieldMovieNarrationTracker : IDisposable
                        sample.Disc != lastDisc);
         if (started)
         {
+            DropCuesLocked(interrupted: true);
             episode++;
-            deferredCues = null;
         }
 
         // Only a native boundary releases a spent anchor: the film that was running

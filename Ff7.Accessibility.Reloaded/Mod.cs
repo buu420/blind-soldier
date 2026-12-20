@@ -963,7 +963,8 @@ public sealed class Mod : IModV1, IModV2
             Log,
             FieldPositionReader.FieldModule,
             ReadFieldMovieNarrationCues,
-            (owner, reason) => cutsceneVoicePlayer?.StopIfOwnedBy(owner, reason));
+            (owner, reason) => cutsceneVoicePlayer?.StopIfOwnedBy(owner, reason),
+            transition => cutsceneVoicePlayer?.ContinueAcrossTransition(transition) == true);
 
         // The recorded voice sits in front of the screen reader for scene
         // descriptions only. It refuses while a film's own recording has the device,
@@ -4781,6 +4782,9 @@ public sealed class Mod : IModV1, IModV2
             fieldId,
             candidate =>
             {
+                if (candidate.Opcode != FieldOpcodeAddressResolver.OpcodeMovieIndex)
+                    return FieldMovieNarrationStartResult.NotDescribed;
+
                 // A reviewed localized cue carries the coordinates its script runs it at;
                 // the film policy is asked about the English anchor that is.
                 var filmAnchor = LocalizedFieldScriptIdentityPolicy.FilmAnchor(
@@ -4809,7 +4813,10 @@ public sealed class Mod : IModV1, IModV2
                 ? paragraph
                 : null,
             fieldAreaDescriptionGate.ShouldOffer,
-            candidate => !FieldAreaDescriptionHistoryGate.IsRoomCue(candidate) || roomVisible);
+            candidate => candidate.Opcode == FieldOpcodeAddressResolver.OpcodeMovieIndex ||
+                (fieldMovieNarrationTracker?.HasPendingMovieLines != true &&
+                 (!FieldAreaDescriptionHistoryGate.IsRoomCue(candidate) || roomVisible)),
+            text => SpeakDescription(text, CutsceneVoiceOwner.FieldRoom));
 
         if (config.EnableFieldCutsceneDescriptionDiagnostics &&
             outcome is FieldCutsceneDeliveryOutcome.Narrated or FieldCutsceneDeliveryOutcome.Spoken)
@@ -4878,6 +4885,8 @@ public sealed class Mod : IModV1, IModV2
         fieldMovieNarrationTracker?.Stop(FieldMovieNarrationStopReason.Unloaded);
         cutsceneVoicePlayer?.StopIfOwnedBy(
             CutsceneVoiceOwner.FieldAction, "the field description state was reset");
+        cutsceneVoicePlayer?.StopIfOwnedBy(
+            CutsceneVoiceOwner.FieldRoom, "the field description state was reset");
         if (resetCompatibilityState)
         {
             loadedFieldScriptIdentity = null;

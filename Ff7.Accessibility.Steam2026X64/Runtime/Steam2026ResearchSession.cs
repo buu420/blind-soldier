@@ -1099,7 +1099,8 @@ internal sealed class Steam2026ResearchSession : IDisposable
                                 log,
                                 FieldPositionReader.FieldModule,
                                 track => ReadFieldMovieNarrationCues(config, modDirectory, track, log),
-                                (owner, reason) => candidateCutsceneVoice?.StopIfOwnedBy(owner, reason));
+                                (owner, reason) => candidateCutsceneVoice?.StopIfOwnedBy(owner, reason),
+                                transition => candidateCutsceneVoice?.ContinueAcrossTransition(transition) == true);
                         }
                         catch (Exception ex)
                         {

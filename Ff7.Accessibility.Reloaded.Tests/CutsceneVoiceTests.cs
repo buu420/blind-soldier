@@ -37,6 +37,8 @@ internal static class CutsceneVoiceTests
         AStartedDescriptionFinishesOverTheScriptedNameEntryScreen();
         OnlyAPlayingFieldDescriptionInsideItsOwnLengthIsHandedOver();
         AHandedOverDescriptionStillEndsAtEveryDiscontinuity();
+        AFilmCanFollowAnActionWithoutCuttingOffEitherRecording();
+        SkippingDuringAnActionCancelsItsMovieSchedule();
     }
 
     private const string JessieDoor =
@@ -118,8 +120,8 @@ internal static class CutsceneVoiceTests
         var idle = new CutsceneVoicePlayer(manifest, _ => new CountingOutput(), _ => { }, null, () => clock);
         Equal(false, idle.ContinueAcrossTransition("a test"), "nothing playing is never handed over");
 
-        // A film's cue and a creature's description have lifetimes of their own.
-        foreach (var owner in new[] { CutsceneVoiceOwner.FilmCue, CutsceneVoiceOwner.FieldCreature })
+        foreach (var owner in new[] { CutsceneVoiceOwner.FilmCue, CutsceneVoiceOwner.FieldCreature,
+                     CutsceneVoiceOwner.FieldRoom })
         {
             var output = new CountingOutput();
             var player = new CutsceneVoicePlayer(manifest, _ => output, _ => { }, null, () => clock);
@@ -239,6 +241,107 @@ internal static class CutsceneVoiceTests
         Equal(true, tracker.IsPlaying, "the film's own recording starts");
         Equal(false, clip.IsPlaying, "and the finishing description gave the device up first");
         Equal(1, clip.Stops, "exactly once");
+    }
+
+    private static void AFilmCanFollowAnActionWithoutCuttingOffEitherRecording()
+    {
+        // The 7.67s action before mkup still has most of its words left at frame zero.
+        // Exercise both orders in which the native tick and the script can arrive.
+        foreach (var anchored in new[] { false, true })
+        foreach (var skip in new[] { false, true })
+        {
+            var clock = Start;
+            var clip = new CountingOutput();
+            var gate = new CountingOutput();
+            var tower = new CountingOutput();
+            var outputs = new Queue<CountingOutput>([clip, gate, tower]);
+            var film = new CountingOutput();
+            CutsceneVoicePlayer? voice = null;
+            using var tracker = new FieldMovieNarrationTracker(
+                _ => film, _ => { }, FieldPositionReader.FieldModule,
+                _ => [new(0, 1.58, Spoken), new(3.1, 6.55, Second)],
+                (owner, reason) => voice?.StopIfOwnedBy(owner, reason),
+                transition => voice?.ContinueAcrossTransition(transition) == true);
+            voice = new CutsceneVoicePlayer(
+                CutsceneVoiceManifest.Parse(Manifest((JessieDoor, 7.67), (Spoken, 1.58), (Second, 3.45))),
+                _ => outputs.Dequeue(), _ => { }, () => tracker.IsPlaying, () => clock);
+            bool Play(string text) =>
+                voice.TrySpeak(text, CutsceneVoiceOwner.FilmCue, out _) == CutsceneVoiceResult.Played;
+            voice.TrySpeak(JessieDoor, CutsceneVoiceOwner.FieldAction, out _);
+            var sample = new FieldMovieNarrationSample(true, 20, FieldPositionReader.FieldModule, 117,
+                Disc: 1, MovieCommand: FieldMovieNarrationSample.CommandStartMovie, MovieFrame: 0);
+            clock = Start.AddSeconds(1);
+            if (anchored)
+            {
+                tracker.NoteIngress(117, 0, 0, 143, FieldOpcodeAddressResolver.OpcodeMovieIndex,
+                    sample with { MovieActive = false, MovieHandlerState = 0 }, clock);
+            }
+            else
+            {
+                voice.ContinueAcrossTransition("preceding field change");
+                tracker.Observe(sample, clock);
+            }
+            var result = tracker.Begin(117, 0, 0, 143, sample, clock);
+            Equal(true, clip.IsPlaying, "the film leaves the current sentence intact");
+            Equal(FieldMovieNarrationStartResult.AlreadyDescribed, result, "the movie paragraph is suppressed");
+            Equal(0, film.Starts, "no second voice starts at frame zero");
+            Equal(false, tracker.TryDeliverDeferredCue(false, Play, out _), "the first cue waits");
+
+            clip.Finish();
+            clock = Start.AddSeconds(7.74);
+            tracker.Observe(sample with { MovieFrame = 101 }, clock);
+            Equal(true, tracker.TryDeliverDeferredCue(false, Play, out var first), "the first cue is still timely");
+            Equal(Spoken, first, "the first shot is described once");
+            Equal(true, gate.IsPlaying, "the first recording owns its device");
+            Equal(false, tracker.TryDeliverDeferredCue(false, Play, out _), "the second line waits for the first");
+            gate.Finish();
+            clock = Start.AddSeconds(9.4);
+            tracker.Observe(sample with { MovieFrame = 126 }, clock);
+            Equal(true, tracker.TryDeliverDeferredCue(false, Play, out var last), "the second cue starts");
+            Equal(Second, last, "the last shot is described once");
+            Equal(true, tower.IsPlaying, "the last recording owns its device");
+            tracker.Observe(sample with { MovieFrame = 134 }, Start.AddSeconds(9.94));
+            clock = Start.AddSeconds(10);
+            tracker.Observe(sample with { MovieActive = false, MovieCommand = 0, MovieFrame = 0,
+                MoviesSkipped = skip ? 1 : 0 }, clock);
+            Equal(!skip, tower.IsPlaying, "only a natural ending lets the delayed last words finish");
+            Equal(skip ? 1 : 0, clip.Stops + gate.Stops + tower.Stops, "a real skip still stops audio");
+            Equal(3, clip.Starts + gate.Starts + tower.Starts, "each of the three lines started once");
+            Equal(0, film.Starts, "the full film never restarts behind the schedule");
+            tower.Finish();
+            Equal(FieldMovieNarrationStartResult.AlreadyDescribed,
+                tracker.Begin(117, 0, 0, 143, sample with { MovieActive = false }, clock),
+                "a paragraph waiting behind the last line is not repeated");
+            voice.Dispose();
+        }
+    }
+
+    private static void SkippingDuringAnActionCancelsItsMovieSchedule()
+    {
+        var sample = new FieldMovieNarrationSample(true, 20, FieldPositionReader.FieldModule, 117,
+            Disc: 1, MovieCommand: FieldMovieNarrationSample.CommandStartMovie, MovieFrame: 0);
+        foreach (var interrupted in new[]
+                 {
+                     sample with { MoviesSkipped = 1 },
+                     sample with { MovieActive = false, MovieCommand = FieldMovieNarrationSample.CommandStopMovie },
+                     sample with { MovieFrame = FieldMovieNarrationSample.FrameUnknown },
+                     sample with { CurrentModule = 2 },
+                     sample with { MovieNumber = 22 }
+                 })
+        {
+            var output = new CountingOutput();
+            using var player = new CutsceneVoicePlayer(CutsceneVoiceManifest.Parse(Manifest((Spoken, 3d))),
+                _ => output, _ => { });
+            using var tracker = new FieldMovieNarrationTracker(_ => new CountingOutput(), _ => { },
+                FieldPositionReader.FieldModule, _ => [new(0, 1.58, Second)],
+                player.StopIfOwnedBy, player.ContinueAcrossTransition);
+            player.TrySpeak(Spoken, CutsceneVoiceOwner.FieldAction, out _);
+            tracker.Observe(sample, Start);
+            Equal(true, output.IsPlaying, "the original film lets the action finish");
+            tracker.Observe(interrupted, Start.AddMilliseconds(100));
+            Equal(1, output.Stops, "a skip or loss of playback cancels the handoff");
+            Equal(false, tracker.TryDeliverDeferredCue(false, _ => true, out _), "no stale line survives");
+        }
     }
 
     private static void RecordingCompletionAndTimeoutReleaseDialogue()

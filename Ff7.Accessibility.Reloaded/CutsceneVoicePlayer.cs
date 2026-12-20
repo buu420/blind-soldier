@@ -27,6 +27,9 @@ public enum CutsceneVoiceOwner
     /// another module, a film taking the device for its own recording, or the host.
     /// </summary>
     SceneTransition,
+
+    /// <summary>Scenery specific to the current room. A dialogue choice can pause it.</summary>
+    FieldRoom,
 }
 
 /// <summary>What happened when a description was offered to the recorded voice.</summary>
@@ -162,7 +165,7 @@ public sealed class CutsceneVoicePlayer : IDisposable
     {
         lock (sync)
         {
-            if (playingOwner != CutsceneVoiceOwner.FieldAction ||
+            if (playingOwner != CutsceneVoiceOwner.FieldRoom ||
                 output is not IFieldMovieNarrationPause transport ||
                 !output.IsPlaying ||
                 paused == dialoguePausedAtUtc.HasValue ||
@@ -307,12 +310,8 @@ public sealed class CutsceneVoicePlayer : IDisposable
                 return false;
             }
 
-            if (playingOwner == CutsceneVoiceOwner.SceneTransition)
-            {
-                return true;
-            }
-
-            if (playingOwner != CutsceneVoiceOwner.FieldAction || playingDuration <= TimeSpan.Zero)
+            if (playingOwner is not (CutsceneVoiceOwner.FieldAction or CutsceneVoiceOwner.SceneTransition) ||
+                playingDuration <= TimeSpan.Zero)
             {
                 return false;
             }
@@ -328,6 +327,11 @@ public sealed class CutsceneVoicePlayer : IDisposable
                 elapsed > playingDuration + TransitionOverrunAllowance)
             {
                 return false;
+            }
+
+            if (playingOwner == CutsceneVoiceOwner.SceneTransition)
+            {
+                return true;
             }
 
             playingOwner = CutsceneVoiceOwner.SceneTransition;
@@ -379,9 +383,9 @@ public sealed class CutsceneVoicePlayer : IDisposable
             {
                 return;
             }
-        }
 
-        Stop(reason);
+            Stop(reason);
+        }
     }
 
     public void Dispose() => Stop("unloaded");

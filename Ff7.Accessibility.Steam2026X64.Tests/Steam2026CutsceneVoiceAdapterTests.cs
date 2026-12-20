@@ -57,6 +57,7 @@ internal static class Steam2026CutsceneVoiceAdapterTests
         TheHostStartsNoDeferredCueOffForegroundAndKeepsIt();
         ABatch6ArrivalWaitsForTheFilmsOwnRecording();
         AStartedDescriptionFinishesAcrossTheScriptedNameEntryScreen();
+        LateFieldSnapshotsCannotCancelASpokenAction();
         EveryOtherWayOutOfTheSceneStillEndsAFieldDescription();
         AnActionDescriptionFinishesAcrossAScriptedFieldChange();
         ARoomDescriptionOrAnOverlongClipStillEndsAtAFieldChange();
@@ -294,6 +295,48 @@ internal static class Steam2026CutsceneVoiceAdapterTests
         coordinator.Poll(Timestamp.AddMilliseconds(90 * 33 + 10));
         Equal(1, spoken.Count, "the prompt is said once the hold ends");
         Equal("Please enter a name.", spoken[0], "and it is the prompt on screen");
+    }
+
+    private static void LateFieldSnapshotsCannotCancelASpokenAction()
+    {
+        foreach (var nameEntry in new[] { true, false })
+        {
+            var memory = new FakeAddressSpace { Module = 1, FieldId = Md1_1 };
+            var door = FieldCutsceneDescriptionCatalog.CreateOpeningReactorRegroupDescriptions()
+                .Single(cue => cue.FieldId == Md1_1 && cue.ByteIndex == 85);
+            var clip = new FakeOutput();
+            var voice = new CutsceneVoicePlayer(Manifest((door.Text, 3.4)), _ => clip, _ => { });
+            var identity = new LoadedFieldScriptIdentity(Md1_1, EchoSCompatibilityManifest.GetVanillaFingerprint(Md1_1)!);
+            var coordinator = new Steam2026FieldCutsceneDescriptionCoordinator(
+                memory, [door], cutsceneVoice: voice, useLoadedScriptIdentity: true,
+                readIdentity: () => memory.Module == 1 && memory.FieldId == Md1_1 ? identity : null);
+            var snapshot = new Steam2026FieldCutsceneIngressSnapshot(1, Timestamp,
+                new FieldScriptContext(Md1_1, 0, 0, 85, FieldOpcodeAddressResolver.OpcodeSoundIndex));
+            Equal(true, coordinator.Observe(snapshot), "the reviewed door action is queued");
+            Equal(true, coordinator.TrySpeakPending(true, () => false, _ => false, Timestamp, out _),
+                "the door action starts from the loaded script");
+
+            // The worker drains captured opcodes before polling the new module or field.
+            // The script reader can no longer validate an opcode from the previous scene.
+            if (nameEntry)
+            {
+                memory.Module = 5;
+                memory.MovieCommand = ScriptedNameEntryRequest;
+            }
+            else
+            {
+                memory.FieldId = 118;
+            }
+            Equal(false, coordinator.Observe(snapshot with { Sequence = 2 }), "late opcode is discarded");
+            coordinator.ObserveStableField(Timestamp.AddMilliseconds(270));
+            Equal(true, clip.IsPlaying, "a stale opcode cannot cut off an accepted action");
+            Equal(true, coordinator.ShouldDeferDialogueDelivery(Timestamp.AddSeconds(1)),
+                "the next announcement waits on the actual recording");
+            clip.Finish();
+            Equal(false, coordinator.ShouldDeferDialogueDelivery(Timestamp.AddSeconds(4)),
+                "the next announcement is released at completion");
+            Equal(false, coordinator.HasPendingNarration(Md1_1), "nothing from the old scene replays");
+        }
     }
 
     private static void OpenNameEntry(FakeAddressSpace memory, Fixture fixture)

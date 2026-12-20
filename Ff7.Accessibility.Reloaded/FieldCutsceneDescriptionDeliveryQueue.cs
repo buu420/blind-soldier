@@ -57,7 +57,8 @@ public sealed class FieldCutsceneDescriptionDelivery(FieldCutsceneDescriptionDel
         out FieldCutsceneDescriptionCue delivered,
         Func<string?>? describeRunningFilm = null,
         Func<FieldCutsceneDescriptionCue, bool>? shouldOffer = null,
-        Func<FieldCutsceneDescriptionCue, bool>? mayDeliver = null)
+        Func<FieldCutsceneDescriptionCue, bool>? mayDeliver = null,
+        Func<string, bool>? trySpeakRoom = null)
     {
         ArgumentNullException.ThrowIfNull(beginNarration);
         ArgumentNullException.ThrowIfNull(trySpeak);
@@ -129,7 +130,9 @@ public sealed class FieldCutsceneDescriptionDelivery(FieldCutsceneDescriptionDel
 
         // Only reserve the dialogue window once the speaker has actually taken the
         // text, and leave a refused cue at the head of the queue.
-        if (!trySpeak(text))
+        var speak = trySpeakRoom is not null && FieldAreaDescriptionHistoryGate.IsRoomCue(cue)
+            ? trySpeakRoom : trySpeak;
+        if (!speak(text))
         {
             return FieldCutsceneDeliveryOutcome.Refused;
         }
