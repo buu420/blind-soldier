@@ -1558,6 +1558,7 @@ Ff7.Accessibility.Reloaded.Tests.LegacyStartupDiagnosticsTests.Run();
 AssertOpeningMoviePathResolverUsesFfnxOverrideOnlyWhenLoaded();
 AssertOpeningMovieActivityUsesNativeStateForVirtualFfnxMovies();
 AssertPrismBackendOutputIsSerialized();
+PrismLinuxBridgeSelectionTests.Run();
 AssertMenuTextRenderDiagnosticsFiltersAndDedupes();
 AssertRenderedMenuTextSpeechTrackerPrefersHighlightedText();
 PartyFormationSpeechTrackerTests.Run();

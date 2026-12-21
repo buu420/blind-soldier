@@ -39,13 +39,98 @@ internal sealed class PrismNativeSpeaker : IDisposable
     /// <summary>What changed, for the log line written when the selection is revisited.</summary>
     private volatile string? lastAvailabilityChange;
 
+    /// <summary>
+    /// True when the game runs under Wine, which is how Steam's Proton runs it on Linux and the
+    /// Steam Deck. Decided once: the process cannot move between Windows and Wine.
+    /// </summary>
+    private readonly bool runningUnderWine;
+
     public PrismNativeSpeaker(Action<string> log)
     {
         this.log = log;
         output = Prism.prism_backend_output;
         isSpeaking = Prism.prism_backend_is_speaking;
         shutdown = Prism.prism_shutdown;
+        runningUnderWine = RunningUnderWine();
         TryInitialize();
+    }
+
+    /// <summary>
+    /// Prism's backend ids for its Linux bridges, in Prism's own priority order. Under Wine,
+    /// Prism's best choice is UIA or Wine's SAPI: both accept text and report success, and no
+    /// Linux screen reader hears either. Only these bridges reach Orca, Speech Dispatcher or
+    /// Spiel on the Linux desktop. The values are PRISM_BACKEND_ORCA,
+    /// PRISM_BACKEND_SPEECH_DISPATCHER and PRISM_BACKEND_SPIEL from prism.h, unchanged since
+    /// 0.17.
+    /// </summary>
+    internal static readonly ulong[] LinuxBridgeIds =
+    [
+        0x10AA1FC05A17F96C, // Orca
+        0xE3D6F895D949EBFE, // Speech Dispatcher
+        0x478B44F14AD3D89C  // Spiel
+    ];
+
+    private const string LinuxBridgeNames = "Orca, Speech Dispatcher, Spiel";
+
+    /// <summary>PRISM_BACKEND_IS_SUPPORTED_AT_RUNTIME from prism_backend_get_features.</summary>
+    internal const ulong BackendIsSupportedAtRuntime = 1;
+
+    /// <summary>PRISM_ERROR_ALREADY_INITIALIZED, which also means the backend is ready.</summary>
+    internal const PrismError AlreadyInitialized = (PrismError)15;
+
+    /// <summary>
+    /// Wine and Proton export wine_get_version from ntdll; Windows never has. So on Windows
+    /// this is always false and backend selection is exactly what it was before.
+    /// </summary>
+    internal static bool RunningUnderWine()
+    {
+        try
+        {
+            return NativeLibrary.TryLoad("ntdll.dll", out var ntdll) &&
+                NativeLibrary.TryGetExport(ntdll, "wine_get_version", out _);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Creates the backend the mod speaks through. On Windows this is Prism's best choice, as
+    /// it always was. Under Wine it is the first of Prism's Linux bridges that is supported at
+    /// runtime and initializes, or none: settling for UIA or SAPI there would report success
+    /// and stay silent, which is worse than the logged "no backend" path.
+    /// </summary>
+    internal static nint CreateBackend(nint context, bool underWine, PrismBackendFactory prism)
+    {
+        if (!underWine)
+        {
+            return prism.CreateBest(context);
+        }
+
+        foreach (var id in LinuxBridgeIds)
+        {
+            var candidate = prism.CreateById(context, id);
+            if (candidate == 0)
+            {
+                // Not registered in this Prism build (0.18.0 has no Spiel), or not creatable.
+                continue;
+            }
+
+            // Unlike create_best, a backend created by id is not initialized yet.
+            if ((prism.GetFeatures(candidate) & BackendIsSupportedAtRuntime) != 0)
+            {
+                var opened = prism.Initialize(candidate);
+                if (opened == PrismError.Ok || opened == AlreadyInitialized)
+                {
+                    return candidate;
+                }
+            }
+
+            prism.Free(candidate);
+        }
+
+        return 0;
     }
 
     internal PrismNativeSpeaker(
@@ -264,10 +349,14 @@ internal sealed class PrismNativeSpeaker : IDisposable
             // Prism walks its registry in descending priority order and returns the first
             // backend that initializes, so a reader that is not running is skipped rather than
             // selected. Whichever screen reader the player actually has is the one that answers.
-            backend = Prism.prism_registry_create_best(context);
+            // Under Wine (Steam Proton on Linux) only Prism's Linux bridges are asked for; see
+            // CreateBackend.
+            backend = CreateBackend(context, runningUnderWine, PrismBackendFactory.Native);
             if (backend == 0)
             {
-                log($"Prism did not find a usable backend. {DescribeRegistry()}");
+                log(runningUnderWine
+                    ? $"Wine detected, but none of Prism's Linux bridges ({LinuxBridgeNames}) is available. {DescribeRegistry()}"
+                    : $"Prism did not find a usable backend. {DescribeRegistry()}");
                 return;
             }
 
@@ -279,7 +368,9 @@ internal sealed class PrismNativeSpeaker : IDisposable
             // Which Prism, and which architecture. The last time a player reported silence it
             // took a disassembler to establish which build they were running, because the DLL
             // carries no version resource and the two runtimes ship different copies.
-            log($"Prism {DescribeLibrary()} initialized. Backend: {name}");
+            log(runningUnderWine
+                ? $"Prism {DescribeLibrary()} initialized. Wine detected: speech uses Prism's Linux bridge {name}."
+                : $"Prism {DescribeLibrary()} initialized. Backend: {name}");
         }
         catch (Exception ex)
         {
@@ -343,7 +434,7 @@ internal sealed class PrismNativeSpeaker : IDisposable
         nint replacement;
         try
         {
-            replacement = Prism.prism_registry_create_best(context);
+            replacement = CreateBackend(context, runningUnderWine, PrismBackendFactory.Native);
         }
         catch (Exception ex)
         {
@@ -445,6 +536,31 @@ internal enum PrismError
     Ok = 0
 }
 
+/// <summary>
+/// The Prism calls <see cref="PrismNativeSpeaker.CreateBackend"/> makes, as delegates so the
+/// selection order can be tested without prism.dll or a screen reader.
+/// </summary>
+internal sealed class PrismBackendFactory(
+    Func<nint, nint> createBest,
+    Func<nint, ulong, nint> createById,
+    Func<nint, ulong> getFeatures,
+    Func<nint, PrismError> initialize,
+    Action<nint> free)
+{
+    public static PrismBackendFactory Native { get; } = new(
+        Prism.prism_registry_create_best,
+        Prism.prism_registry_create,
+        Prism.prism_backend_get_features,
+        Prism.prism_backend_initialize,
+        Prism.prism_backend_free);
+
+    public nint CreateBest(nint context) => createBest(context);
+    public nint CreateById(nint context, ulong id) => createById(context, id);
+    public ulong GetFeatures(nint backend) => getFeatures(backend);
+    public PrismError Initialize(nint backend) => initialize(backend);
+    public void Free(nint backend) => free(backend);
+}
+
 /// <summary>What <see cref="PrismNativeSpeaker.ProbeAbi"/> observed from the shipped library.</summary>
 internal sealed class PrismAbiProbeResult
 {
@@ -497,6 +613,17 @@ internal static partial class Prism
     // else without re-initializing it. Nothing here wants shared voice or rate settings.
     [DllImport("prism.dll", CallingConvention = CallingConvention.Cdecl)]
     public static extern nint prism_registry_create_best(nint ctx);
+
+    // The next three are used only under Wine, to take one of Prism's Linux bridges by id.
+    // create, not acquire, for the same ownership reason as create_best above.
+    [DllImport("prism.dll", CallingConvention = CallingConvention.Cdecl)]
+    public static extern nint prism_registry_create(nint ctx, ulong id);
+
+    [DllImport("prism.dll", CallingConvention = CallingConvention.Cdecl)]
+    public static extern ulong prism_backend_get_features(nint backend);
+
+    [DllImport("prism.dll", CallingConvention = CallingConvention.Cdecl)]
+    public static extern PrismError prism_backend_initialize(nint backend);
 
     [DllImport("prism.dll", CallingConvention = CallingConvention.Cdecl)]
     public static extern nint prism_backend_name(nint backend);
