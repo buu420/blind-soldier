@@ -629,6 +629,17 @@ release does not ship a Windows system DLL.
 On a successful load, Prism announces that Final Fantasy VII accessibility is
 active.
 
+### Linux (Steam Proton and Steam Deck)
+
+The native Steam 2026 x64 game also runs under Steam's Proton. The
+Accessibility Mod Manager on Linux installs a separate Linux package. Press
+Play in Steam and the game starts with Blind Soldier; there is no launcher
+window. Speech goes to Orca (or Linda), Speech Dispatcher or Spiel. Choose
+Proton 11.0 or a newer stable Proton for the game, not Proton Experimental.
+Language and resolution are set in the game's `config.txt`. The 2013 edition
+and 7th Heaven are not supported on Linux. Details, including what the Linux
+package changes and why: [docs/linux.md](docs/linux.md).
+
 ## Language support
 
 Blind Soldier reads English, French, German, Spanish and Japanese text on its
