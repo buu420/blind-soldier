@@ -120,10 +120,22 @@ internal sealed class PrismNativeSpeaker : ISpeechOutput, IDisposable
     /// <remarks>
     /// Prism's header undertakes to increment this whenever a field is added to or
     /// removed from the struct, and it has: 1, then 2 when the struct was cut back to the
-    /// version byte alone, then 3 when the registry and availability fields arrived.
-    /// Whoever brings the DLL forward moves this and the struct together.
+    /// version byte alone, then 3 when the registry and availability fields arrived, then 4
+    /// when Prism 0.18.3 appended availability_baseline_callback (Prism 1.0 keeps 4).
+    /// Whoever brings the DLL forward moves this and the struct together. Version 3, which
+    /// the shipped 0.18.0 library reports, is still accepted: it fills only the start of
+    /// the longer block.
     /// </remarks>
-    internal const byte SupportedPrismConfigVersion = 3;
+    internal const byte SupportedPrismConfigVersion = 4;
+
+    /// <summary>The oldest PRISM_CONFIG_VERSION whose fields <see cref="PrismConfig"/> starts with.</summary>
+    internal const byte OldestPrismConfigVersion = 3;
+
+    /// <summary>True when this declaration can carry the config block Prism reported.</summary>
+    internal static bool AcceptsPrismConfigVersion(byte version)
+    {
+        return version >= OldestPrismConfigVersion && version <= SupportedPrismConfigVersion;
+    }
 
     /// <summary>
     /// Round-trips <see cref="PrismConfig"/> through the shipped library using the very
@@ -323,6 +335,15 @@ internal sealed class PrismNativeSpeaker : ISpeechOutput, IDisposable
             BindExports();
 
             var config = configInitNative();
+            if (!AcceptsPrismConfigVersion(config.Version))
+            {
+                log("Prism initialization refused: the library's config version " + config.Version +
+                    " is outside the versions this launcher declares (" + OldestPrismConfigVersion +
+                    " to " + SupportedPrismConfigVersion + ").");
+                ReleaseFailedInitialization();
+                return;
+            }
+
             context = initNative(ref config);
             if (context == IntPtr.Zero)
             {
@@ -624,7 +645,11 @@ internal sealed class PrismAbiProbeResult
 /// MarshalDirectiveException; the mod runs on .NET 8 and does not hit that rule. Do not
 /// "tidy" this to match the mod.</para>
 ///
-/// <para>Natural alignment is required — no <c>Pack</c> — giving 32 bytes on x86.</para>
+/// <para>Natural alignment is required — no <c>Pack</c> — giving 36 bytes on x86 for
+/// version 4 (Prism 0.18.3 and 1.0), which appended <c>availability_baseline_callback</c>.
+/// The shipped Prism 0.18.0 reports version 3 and writes only its own 32 bytes into
+/// this larger block, which is safe; a newer, larger block would not be, hence the
+/// version check after <c>prism_config_init</c>.</para>
 /// </remarks>
 [StructLayout(LayoutKind.Sequential)]
 internal struct PrismConfig
@@ -637,4 +662,5 @@ internal struct PrismConfig
     public uint AvailabilityDebounceSamples;
     public uint AvailabilityBackoffMaxMs;
     public byte AvailabilityAutoPowerManage;
+    public IntPtr AvailabilityBaselineCallback;
 }

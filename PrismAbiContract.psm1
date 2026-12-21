@@ -36,21 +36,26 @@ runtime as well - see the Compile Include in Ff7.Accessibility.Steam2026X64.cspr
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
-# The marshalled sizes of PRISM_CONFIG_VERSION 3, which is what Prism 0.18 defines
-# and what the shipped FFVII_LAUNCHER.prism.x86.dll returns. The x86 figure was
-# measured against that DLL from a .NET Framework x86 probe: 32 bytes, version 3.
+# The marshalled sizes of PRISM_CONFIG_VERSION 4, which Prism 0.18.3 and 1.0 define:
+# version 3 plus a trailing availability_baseline_callback pointer. The Linux
+# (Proton) package ships Prism 0.18.3, because 0.18.0 registers no Linux bridge.
+# The Windows packages still ship 0.18.0, which reports version 3 and fills only
+# the first 32 bytes (x86, measured against FFVII_LAUNCHER.prism.x86.dll from a
+# .NET Framework x86 probe) or 48 bytes (x64) of this block; the speakers accept
+# 3 and 4 and refuse anything newer before prism_init.
 #
 # Pinning these is not belt-and-braces. Comparing the launcher against the mod only
 # proves the two managed copies agree; if a future Prism changes the struct and both
 # copies are brought to the same wrong shape, they still agree and the launcher
 # still dies. Prism's documentation undertakes to increment this constant whenever a
 # field is added or removed - it went 1, then 2 when the struct was cut back to the
-# version byte alone, then 3 when the registry and availability fields arrived - so
+# version byte alone, then 3 when the registry and availability fields arrived, then
+# 4 when the availability baseline callback was appended - so
 # changing the layout should be a deliberate act. Whoever moves the DLL forward
 # updates these three numbers, and re-measures rather than assuming.
-$script:PrismConfigVersion = 3
-$script:PrismConfigX86Size = 32
-$script:PrismConfigX64Size = 48
+$script:PrismConfigVersion = 4
+$script:PrismConfigX86Size = 36
+$script:PrismConfigX64Size = 56
 
 # Marshalled size and alignment by native type. Pointer-sized entries are resolved
 # per architecture, which is the whole point - this must describe the targets the

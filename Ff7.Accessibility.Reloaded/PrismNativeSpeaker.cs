@@ -176,11 +176,24 @@ internal sealed class PrismNativeSpeaker : IDisposable
     /// <remarks>
     /// Prism's header undertakes to increment this whenever a field is added to or removed from
     /// the struct, and it has: 1, then 2 when the struct was cut back to the version byte alone,
-    /// then 3 when the registry and availability fields arrived. Whoever brings the DLL forward
+    /// then 3 when the registry and availability fields arrived, then 4 when Prism 0.18.3 appended
+    /// availability_baseline_callback (Prism 1.0 keeps version 4). Whoever brings the DLL forward
     /// moves this and the struct together. The launcher carries the same constant beside its own
     /// copy of the struct, and PrismAbiContract.psm1 holds both copies to one layout.
+    ///
+    /// <para>An older Prism is still accepted: version 3 (Prism 0.18.0, which the Windows packages
+    /// ship) writes its shorter block into the start of this one and reads only that much back.
+    /// The Linux (Proton) package ships Prism 0.18.3, because 0.18.0 registers no Linux bridge at
+    /// all. A version above this one is refused before prism_init.</para>
     /// </remarks>
-    internal const byte SupportedPrismConfigVersion = 3;
+    internal const byte SupportedPrismConfigVersion = 4;
+
+    /// <summary>The oldest PRISM_CONFIG_VERSION whose fields <see cref="PrismConfig"/> starts with.</summary>
+    internal const byte OldestPrismConfigVersion = 3;
+
+    /// <summary>True when this declaration can carry the config block Prism reported.</summary>
+    internal static bool AcceptsPrismConfigVersion(byte version) =>
+        version >= OldestPrismConfigVersion && version <= SupportedPrismConfigVersion;
 
     /// <summary>
     /// Round-trips <see cref="PrismConfig"/> through prism.dll using the same DllImport
@@ -323,6 +336,12 @@ internal sealed class PrismNativeSpeaker : IDisposable
         try
         {
             var config = Prism.prism_config_init();
+            if (!AcceptsPrismConfigVersion(config.Version))
+            {
+                log($"Prism initialization refused: the library's config version {config.Version} is " +
+                    $"outside the versions this mod declares ({OldestPrismConfigVersion} to {SupportedPrismConfigVersion}).");
+                return;
+            }
 
             // Ask Prism to watch which screen readers are running. Without this the mod picks a
             // backend at launch and keeps it forever, so a player who starts the game before
@@ -577,7 +596,9 @@ internal sealed class PrismAbiProbeResult
 /// Mirrors Prism's own PrismConfig field for field. The layout is part of the ABI, not a
 /// convenience: prism_config_init returns this by value and prism_init reads it back, so a
 /// declaration shorter than the real structure hands Prism whatever happens to follow it in
-/// memory. Prism 0.18 reports version 3.
+/// memory. Prism 0.18.0 reports version 3; 0.18.3 and 1.0 report version 4, which appends
+/// <see cref="AvailabilityBaselineCallback"/>. Declaring the longer block keeps both safe: an older
+/// Prism writes and reads only its own prefix of it.
 ///
 /// <para>The availability members are left exactly as prism_config_init sets them, which
 /// leaves the background poll thread switched off. Turning it on would let the mod follow a
@@ -594,6 +615,7 @@ internal struct PrismConfig
     public uint AvailabilityDebounceSamples;
     public uint AvailabilityBackoffMaxMs;
     [MarshalAs(UnmanagedType.I1)] public bool AvailabilityAutoPowerManage;
+    public nint AvailabilityBaselineCallback;
 }
 
 internal static partial class Prism

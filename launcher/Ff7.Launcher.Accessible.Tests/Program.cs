@@ -211,7 +211,8 @@ internal static class Program
         var library = Path.Combine(AppDomain.CurrentDomain.BaseDirectory,
             "launcher_accessibility", "native", "x86", "FFVII_LAUNCHER.prism.x86.dll");
         AssertTrue(File.Exists(library));
-        AssertEqual(32, Marshal.SizeOf(typeof(PrismConfig)));
+        // Version 4's 36 bytes; the shipped 0.18.0 library fills the first 32 (version 3).
+        AssertEqual(36, Marshal.SizeOf(typeof(PrismConfig)));
 
         var startInfo = new ProcessStartInfo(
             typeof(Program).Assembly.Location,
@@ -263,9 +264,10 @@ internal static class Program
             }
         }
 
-        AssertEqual("32", Evidence(evidence, "PRISM_CONFIG_SIZE"));
-        AssertEqual(PrismNativeSpeaker.SupportedPrismConfigVersion.ToString(),
-            Evidence(evidence, "PRISM_CONFIG_VERSION"));
+        AssertEqual("36", Evidence(evidence, "PRISM_CONFIG_SIZE"));
+        // The declaration covers 3 (the shipped Prism 0.18.0) through 4 (0.18.3 and 1.0).
+        AssertTrue(PrismNativeSpeaker.AcceptsPrismConfigVersion(
+            byte.Parse(Evidence(evidence, "PRISM_CONFIG_VERSION"))));
         AssertEqual("True", Evidence(evidence, "PRISM_CONTEXT_CREATED"));
         AssertEqual("True", Evidence(evidence, "PRISM_SHUTDOWN_COMPLETED"));
     }

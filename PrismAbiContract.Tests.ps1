@@ -17,7 +17,9 @@ function New-SourceFixture {
     return $path
 }
 
-# The declaration Prism 0.18 actually wants, as the mod carries it.
+# The declaration Prism 0.18.3 and 1.0 want (PRISM_CONFIG_VERSION 4), as the mod
+# carries it. The Windows packages' Prism 0.18.0 reports version 3 and fills only the
+# first eight fields.
 $script:referenceBody = @'
 using System;
 using System.Runtime.InteropServices;
@@ -33,6 +35,7 @@ internal struct PrismConfig
     public uint AvailabilityDebounceSamples;
     public uint AvailabilityBackoffMaxMs;
     [MarshalAs(UnmanagedType.I1)] public bool AvailabilityAutoPowerManage;
+    public nint AvailabilityBaselineCallback;
 }
 '@
 
@@ -66,16 +69,17 @@ Describe 'Prism ABI contract' {
         }
     }
 
-    It 'marshals the Prism 0.18 declaration to the 32 bytes the shipped DLL returns' {
-        # Measured against the real FFVII_LAUNCHER.prism.x86.dll from a .NET Framework
-        # x86 probe: NEW_CONFIG_SIZE=32, OLD_CONFIG_SIZE=1, CONFIG_VERSION=3.
+    It 'marshals the version 4 declaration to 36 bytes on x86' {
+        # Version 3 (the shipped Prism 0.18.0) measured 32 bytes against the real
+        # FFVII_LAUNCHER.prism.x86.dll from a .NET Framework x86 probe. Version 4
+        # appends one pointer: Prism 0.18.3 and 1.0 headers.
         $reference = New-SourceFixture -Body $script:referenceBody
         try {
             $layout = Get-PrismConfigLayout -Path $reference
-            $layout.Size | Should Be 32
-            $layout.Fields.Count | Should Be 8
+            $layout.Size | Should Be 36
+            $layout.Fields.Count | Should Be 9
             ($layout.Fields | ForEach-Object { $_.Offset }) -join ',' |
-                Should Be '0,4,8,12,16,20,24,28'
+                Should Be '0,4,8,12,16,20,24,28,32'
         }
         finally {
             Remove-Item -LiteralPath $reference -Force -ErrorAction SilentlyContinue
@@ -90,7 +94,7 @@ Describe 'Prism ABI contract' {
             '\[MarshalAs\(UnmanagedType\.I1\)\] public bool ', 'public byte ')
         $asBool = New-SourceFixture -Body $script:referenceBody
         try {
-            (Get-PrismConfigLayout -Path $asByte).Size | Should Be 32
+            (Get-PrismConfigLayout -Path $asByte).Size | Should Be 36
             { Assert-PrismConfigContract `
                 -LauncherSourcePath $asByte `
                 -ReferenceSourcePath $asBool } | Should Not Throw
@@ -112,7 +116,7 @@ Describe 'Prism ABI contract' {
         }
     }
 
-    It 'rejects a reordered struct even when the total size still comes to 32' {
+    It 'rejects a reordered struct even when the total size still comes to 36' {
         $reordered = New-SourceFixture -Body @'
 using System;
 using System.Runtime.InteropServices;
@@ -128,11 +132,12 @@ internal struct PrismConfig
     public uint AvailabilityPollIntervalMs;
     public uint AvailabilityDebounceSamples;
     public uint AvailabilityBackoffMaxMs;
+    public nint AvailabilityBaselineCallback;
 }
 '@
         $reference = New-SourceFixture -Body $script:referenceBody
         try {
-            (Get-PrismConfigLayout -Path $reordered).Size | Should Be 32
+            (Get-PrismConfigLayout -Path $reordered).Size | Should Be 36
             { Assert-PrismConfigContract `
                 -LauncherSourcePath $reordered `
                 -ReferenceSourcePath $reference } |
@@ -148,7 +153,7 @@ internal struct PrismConfig
             '(?m)^    public uint AvailabilityBackoffMaxMs;',
             "    /* public uint Removed; */`r`n    public uint AvailabilityBackoffMaxMs; // trailing")
         try {
-            (Get-PrismConfigLayout -Path $commented).Fields.Count | Should Be 8
+            (Get-PrismConfigLayout -Path $commented).Fields.Count | Should Be 9
         }
         finally {
             Remove-Item -LiteralPath $commented -Force -ErrorAction SilentlyContinue
@@ -160,7 +165,7 @@ internal struct PrismConfig
         # the two managed copies agree. If a future Prism changes the struct and
         # both copies are updated to the same wrong shape, they still agree.
         #
-        # Prism 0.18 defines PRISM_CONFIG_VERSION 3 and prism_init rejects a config
+        # Prism 0.18.3 defines PRISM_CONFIG_VERSION 4 and prism_init rejects a config
         # whose version byte does not match, so the layout is a versioned contract.
         # Pinning the size makes changing it a deliberate act rather than a drift.
         $drifted = $script:referenceBody -replace `
@@ -169,7 +174,7 @@ internal struct PrismConfig
         $launcher = New-SourceFixture -Body $drifted
         $reference = New-SourceFixture -Body $drifted
         try {
-            (Get-PrismConfigLayout -Path $launcher).Size | Should Be 36
+            (Get-PrismConfigLayout -Path $launcher).Size | Should Be 40
             { Assert-PrismConfigContract `
                 -LauncherSourcePath $launcher `
                 -ReferenceSourcePath $reference } |
@@ -180,7 +185,7 @@ internal struct PrismConfig
         }
     }
 
-    It 'marshals the same declaration to 48 bytes on x64' {
+    It 'marshals the same declaration to 56 bytes on x64' {
         # Not hypothetical: Ff7.Accessibility.Steam2026X64.csproj compiles this exact
         # file (Compile Include="..\Ff7.Accessibility.Reloaded\PrismNativeSpeaker.cs")
         # at PlatformTarget x64. Checking only x86 would leave the x64 runtime
@@ -188,9 +193,9 @@ internal struct PrismConfig
         $reference = New-SourceFixture -Body $script:referenceBody
         try {
             $layout = Get-PrismConfigLayout -Path $reference -PointerSize 8
-            $layout.Size | Should Be 48
+            $layout.Size | Should Be 56
             ($layout.Fields | ForEach-Object { $_.Offset }) -join ',' |
-                Should Be '0,8,16,24,32,36,40,44'
+                Should Be '0,8,16,24,32,36,40,44,48'
         }
         finally {
             Remove-Item -LiteralPath $reference -Force -ErrorAction SilentlyContinue
@@ -204,7 +209,7 @@ internal struct PrismConfig
         $launcher = New-SourceFixture -Body $degraded
         $reference = New-SourceFixture -Body $script:referenceBody
         try {
-            (Get-PrismConfigLayout -Path $launcher -PointerSize 4).Size | Should Be 32
+            (Get-PrismConfigLayout -Path $launcher -PointerSize 4).Size | Should Be 36
             { Assert-PrismConfigContract `
                 -LauncherSourcePath $launcher `
                 -ReferenceSourcePath $reference } |
@@ -218,16 +223,16 @@ internal struct PrismConfig
     It 'rejects drift that is invisible on x86 and only shows on x64' {
         # Both copies changed identically, so they agree with each other; and a
         # pointer is four bytes on x86, so the x86 total is still exactly the pinned
-        # 32. Only the x64 pass sees it: the field grows to eight bytes there and
-        # pushes the struct to 56. Without a genuine x64 check this walks straight
+        # 36. Only the x64 pass sees it: the field grows to eight bytes there and
+        # pushes the struct to 64. Without a genuine x64 check this walks straight
         # through, and the x64 mod runtime compiles this same file.
         $widened = $script:referenceBody -replace `
             'public uint AvailabilityPollIntervalMs;', 'public nint AvailabilityPollIntervalMs;'
         $launcher = New-SourceFixture -Body $widened
         $reference = New-SourceFixture -Body $widened
         try {
-            (Get-PrismConfigLayout -Path $launcher -PointerSize 4).Size | Should Be 32
-            (Get-PrismConfigLayout -Path $launcher -PointerSize 8).Size | Should Be 56
+            (Get-PrismConfigLayout -Path $launcher -PointerSize 4).Size | Should Be 36
+            (Get-PrismConfigLayout -Path $launcher -PointerSize 8).Size | Should Be 64
             { Assert-PrismConfigContract `
                 -LauncherSourcePath $launcher `
                 -ReferenceSourcePath $reference } |
@@ -292,7 +297,7 @@ internal struct PrismConfig
         $layout = Assert-PrismConfigContract `
             -LauncherSourcePath $launcherSource `
             -ReferenceSourcePath $referenceSource
-        $layout.Size | Should Be 32
+        $layout.Size | Should Be 36
     }
 
     It 'is enforced by the launcher bundle builder before it builds anything' {
