@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Linux (Proton) package only; never part of the Windows packages. Steam starts
+       FFVII_LAUNCHER.exe. The Accessibility Mod Manager's launch wrapper puts this program in
+       its place, and it starts the game through the Blind Soldier x64 bootstrap, exactly as
+       the accessible launcher's Play does on Windows. See docs/linux.md. -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net48</TargetFramework>
+    <!-- x86, like the stock launcher Steam would have run: Proton's Wine Mono runs both. -->
+    <PlatformTarget>x86</PlatformTarget>
+    <AssemblyName>Ff7.Launcher.Proton</AssemblyName>
+    <RootNamespace>FF7_Launcher.Proton</RootNamespace>
+    <LangVersion>latest</LangVersion>
+    <Nullable>disable</Nullable>
+    <Deterministic>true</Deterministic>
+    <DebugType>none</DebugType>
+    <NuGetAudit>false</NuGetAudit>
+    <AutoGenerateBindingRedirects>false</AutoGenerateBindingRedirects>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- The accessible launcher's own Play logic: same bootstrap, same arguments, same
+         exit-code messages. Only this file is shared; the launcher itself is not. -->
+    <Compile Include="..\Ff7.Launcher.Accessible\FF7_Launcher\BlindSoldierGameLauncher.cs" Link="BlindSoldierGameLauncher.cs" />
+    <InternalsVisibleTo Include="Ff7.Launcher.Proton.Tests" />
+  </ItemGroup>
+</Project>
