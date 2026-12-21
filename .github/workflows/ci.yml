@@ -102,6 +102,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Launcher accessibility tests failed with exit code $LASTEXITCODE." }
           dotnet run --project launcher/Ff7.Launcher2013.Accessible.Tests/FF7_Launcher.Accessibility2013.Tests.csproj -c Release
           if ($LASTEXITCODE -ne 0) { throw "2013 launcher accessibility tests failed with exit code $LASTEXITCODE." }
+          # The Linux (Proton) starter and the script that builds the Linux package.
+          dotnet run --project launcher/Ff7.Launcher.Proton.Tests/Ff7.Launcher.Proton.Tests.csproj -c Release
+          if ($LASTEXITCODE -ne 0) { throw "Proton starter tests failed with exit code $LASTEXITCODE." }
+          python -m unittest discover -s tools/linux -p "test_*.py"
+          if ($LASTEXITCODE -ne 0) { throw "Proton packaging tests failed with exit code $LASTEXITCODE." }
 
           # Fails when a reader or speech tracker is compiled into one runtime and
           # not the other. This is a dual-runtime mod.

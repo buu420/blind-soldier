@@ -106,6 +106,13 @@ Describe 'Blind Soldier merge-time CI contract' {
         $workflow | Should Match ([regex]::Escape('--dual-runtime-sources-only'))
     }
 
+    It 'runs the Linux starter and Linux packaging tests' {
+        $workflow = [IO.File]::ReadAllText($workflowPath)
+        $workflow | Should Match ([regex]::Escape(
+            'launcher/Ff7.Launcher.Proton.Tests/Ff7.Launcher.Proton.Tests.csproj'))
+        $workflow | Should Match ([regex]::Escape('python -m unittest discover -s tools/linux'))
+    }
+
     It 'probes the Prism ABI on both mod runtimes, not only the launcher' {
         $workflow = [IO.File]::ReadAllText($workflowPath)
         # This is a dual-runtime mod. The x86 and x64 runtimes ship different
