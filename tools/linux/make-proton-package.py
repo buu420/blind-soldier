@@ -33,6 +33,8 @@ What differs from the AMM ZIP, and why:
   bridge. Prism's Wine placeholders sit beside it, and its Linux bridges (*.dll.so) are in
   Blind-Soldier/Proton/wine, which the manager's launch wrapper puts on WINEDLLPATH. Prism's
   notices are in LICENSES/Prism-0.18.3. Windows packages keep Prism 0.18.0.
+- Reloaded-II/Loader/X64/DelayInjectHooks.json waits for a function that exists under Proton; see
+  DELAY_HOOKS.
 - Files are copied with copyFolder actions: the mod has about 6,000 files, and one action per
   file would pass the manager's 1 MiB manifest limit.
 """
@@ -66,6 +68,14 @@ PRISM_DLL = "dynamic/release/bin/prism.dll"
 PRISM_WINE = "dynamic/release/wine/"
 BRIDGE_NAMES = ("prism_orca_bridge", "prism_speech_dispatcher_bridge", "prism_spiel_bridge")
 
+# FFVII.exe has Steam's DRM, so Reloaded II loads mods only once one of these functions is called.
+# The Windows list waits for d3d11!D3DKMTWaitForVerticalBlankEvent. Proton's d3d11.dll is DXVK,
+# which does not export it, so the mod never loaded. FFVII.exe imports PeekMessageW and calls it in
+# its message loop, which runs only after the DRM has unpacked the game. As on Windows, a single
+# hook avoids the race in Reloaded II's DelayInjector while it builds a longer list.
+DELAY_HOOKS_PATH = "Reloaded-II/Loader/X64/DelayInjectHooks.json"
+DELAY_HOOKS = [{"Name": "user32", "Functions": ["PeekMessageW"]}]
+
 # What the x64 bootstrap checks before it starts the game, plus the runtime it uses.
 REQUIRED = (
     "Blind-Soldier/Bootstrap/x64/Blind-Soldier-Bootstrap-x64.exe",
@@ -73,6 +83,7 @@ REQUIRED = (
     "Reloaded-II/portable.txt",
     "Reloaded-II/Loader/X64/Bootstrapper/Reloaded.Mod.Loader.Bootstrapper.dll",
     "Reloaded-II/Loader/X64/Reloaded.Mod.Loader.dll",
+    DELAY_HOOKS_PATH,
     "Reloaded-II/Mods/ff7.accessibility.reloaded/ModConfig.json",
     MOD_X64 + "Ff7.Accessibility.Steam2026X64.dll",
     PRISM_TARGET,
@@ -103,7 +114,7 @@ PROGRAMS = (
 # Folders the package copies whole; each becomes one copyFolder action.
 FOLDERS = ("Blind-Soldier", "Reloaded-II", "LICENSES")
 # Spot checks the manager runs after installing (hashEquals).
-VERIFIED = (PROTON + STARTER, PRISM_TARGET, "Blind-Soldier/Bootstrap/x64/Blind-Soldier-Bootstrap-x64.exe",
+VERIFIED = (PROTON + STARTER, PRISM_TARGET, DELAY_HOOKS_PATH, "Blind-Soldier/Bootstrap/x64/Blind-Soldier-Bootstrap-x64.exe",
             MOD_X64 + "Ff7.Accessibility.Steam2026X64.dll") + tuple(BRIDGES + n + ".dll.so" for n in BRIDGE_NAMES)
 
 
@@ -212,6 +223,7 @@ def build(amm_zip, prism_windows_zip, prism_linux_zip, starter_dir, out=None):
 
     files.update(prism(prism_windows_zip, prism_linux_zip))
     files.update(starter_files(starter_dir))
+    files[DELAY_HOOKS_PATH] = json.dumps(DELAY_HOOKS, indent=2).encode("utf-8") + b"\n"
     files["Blind-Soldier/LINUX.md"] = (REPO / "docs" / "linux.md").read_bytes()
 
     for path in files:

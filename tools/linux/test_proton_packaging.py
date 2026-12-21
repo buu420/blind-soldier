@@ -180,6 +180,15 @@ class ProtonPackageTests(unittest.TestCase):
         with self.assertRaisesRegex(tool.PackageError, "predates Linux support"):
             Fixture(self.temp.name, files).build()
 
+    def test_the_loader_waits_for_a_function_proton_has(self):
+        fixture = Fixture(self.temp.name)
+        out, _, _ = fixture.build()
+        with zipfile.ZipFile(out) as archive:
+            hooks = json.loads(archive.read("files/" + tool.DELAY_HOOKS_PATH))
+        self.assertEqual([{"Name": "user32", "Functions": ["PeekMessageW"]}], hooks)
+        with zipfile.ZipFile(fixture.amm) as archive:  # the Windows package is not changed
+            self.assertEqual(b"payload", archive.read("files/" + tool.DELAY_HOOKS_PATH))
+
     def test_other_games_are_refused(self):
         with self.assertRaisesRegex(tool.PackageError, "not a Blind Soldier"):
             Fixture(self.temp.name, game_id="ffviiold").build()

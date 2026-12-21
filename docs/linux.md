@@ -101,7 +101,12 @@ backend, which reports success under Wine without a working NVDA.
   `workingdir/` and `ff7/` (2013 and 7th Heaven), the x86 bootstrap and x86 runtime,
   `Blind-Soldier/Launcher2013`, `Tools`, `Policy`, the `.cmd` files, `portable-manifest.json` and
   `README-PORTABLE.txt`;
-- changed: the x64 mod's `prism.dll` (0.18.3) and Prism's placeholders beside it;
+- changed: the x64 mod's `prism.dll` (0.18.3) and Prism's placeholders beside it, and
+  `Reloaded-II/Loader/X64/DelayInjectHooks.json`. `FFVII.exe` has Steam's DRM, so Reloaded II loads
+  mods only after a listed function is called. The Windows list waits for
+  `d3d11!D3DKMTWaitForVerticalBlankEvent`, which Proton's `d3d11.dll` (DXVK) does not export, so
+  the mod would never load; the Proton list waits for `user32!PeekMessageW`, which the game's
+  message loop calls;
 - added: the starter, the bridges, Prism 0.18.3's notices in `LICENSES/Prism-0.18.3/`, and this
   page as `Blind-Soldier/LINUX.md`.
 
