@@ -283,7 +283,8 @@ def main(argv):
     print(f"{out.name}: {count} files, version {manifest['modVersion']}")
     print(f"{out.name} SHA-256 {hashlib.sha256(out.read_bytes()).hexdigest()}")
     print("Catalog: add it to this release as linuxPackage with targetPlatform \"proton\"; "
-          "the ffviinew exeName must be FFVII_LAUNCHER.exe.")
+          "the ffviinew exeName must be FFVII_LAUNCHER.exe. "
+          "Change the launcher fileExists probe to FFVII.exe to keep checking both files.")
 
 
 if __name__ == "__main__":

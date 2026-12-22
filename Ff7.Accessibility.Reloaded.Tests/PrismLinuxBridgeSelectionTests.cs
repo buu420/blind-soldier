@@ -22,6 +22,7 @@ internal static class PrismLinuxBridgeSelectionTests
         WineSkipsUnsupportedAndFailedBridgesAndFreesThem();
         WineNeverFallsBackToBestChoice();
         WineDetectionMatchesThisProcess();
+        ReaderStartedAfterLaunchRecoversOnNextLine();
     }
 
     private static void WindowsKeepsPrismsBestChoice()
@@ -67,6 +68,34 @@ internal static class PrismLinuxBridgeSelectionTests
         AssertEqual(false, prism.Calls.Contains("best"), "Wine never uses create_best");
     }
 
+    private static void ReaderStartedAfterLaunchRecoversOnNextLine()
+    {
+        var prism = new FakePrism { RegisteredIds = [Orca] };
+        var outputs = 0;
+        var shutdowns = 0;
+        using (var speaker = new PrismNativeSpeaker(_ => { }, 1, true, prism.Factory,
+            (backend, _, _) =>
+            {
+                AssertEqual(prism.HandleFor(Orca), backend, "late reader receives the line");
+                outputs++;
+                return PrismError.Ok;
+            }, _ => shutdowns++))
+        {
+            AssertEqual(false, speaker.Speak("Before reader"), "unavailable speech stays retryable");
+            var attempts = prism.Calls.Count;
+            prism.Supported.Add(Orca);
+            speaker.OnAvailabilityChanged(0, Orca, 0, true);
+            AssertEqual(attempts, prism.Calls.Count, "the callback does no backend work");
+            AssertEqual(true, speaker.Speak("Menu"), "first line after reader starts");
+            AssertEqual(true, speaker.Speak("Confirm"), "subsequent line uses the same bridge");
+            AssertEqual(2, outputs, "no lost or duplicated lines");
+            AssertEqual(1, prism.Calls.Count(c => c == "initialize"), "opens the bridge once");
+            AssertEqual(false, prism.Calls.Contains("best"), "no silent Windows fallback");
+        }
+        AssertEqual(2, prism.Calls.Count(c => c == "free"), "frees failed and active candidates once");
+        AssertEqual(1, shutdowns, "closes the context once");
+    }
+
     private static void WineDetectionMatchesThisProcess()
     {
         // The test host itself is either on Windows or under Wine; the answer must match ntdll.
@@ -109,7 +138,8 @@ internal static class PrismLinuxBridgeSelectionTests
                 Calls.Add("initialize");
                 return InitializeResults.TryGetValue(ids[backend], out var result) ? result : PrismError.Ok;
             },
-            free: _ => Calls.Add("free"));
+            free: _ => Calls.Add("free"),
+            name: handle => ids[handle].ToString("X"));
     }
 
     private static void AssertEqual<T>(T expected, T actual, string what)

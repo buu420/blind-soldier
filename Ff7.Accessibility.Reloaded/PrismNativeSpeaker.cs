@@ -15,12 +15,9 @@ internal sealed class PrismNativeSpeaker : IDisposable
     private nint backend;
     private bool available;
 
-    /// <summary>
-    /// Set only when this instance created the backend itself and therefore owns it. Prism's
-    /// create functions hand ownership to the caller; the test constructors below are given a
-    /// backend they did not create and must not free it.
-    /// </summary>
-    private Action<nint>? freeBackend;
+    // Set for contexts that create and own their backends, including while the first
+    // reader is still starting. A borrowed test handle has no factory and is never freed.
+    private PrismBackendFactory? ownedFactory;
 
     /// <summary>
     /// Held for as long as the Prism context lives. Prism keeps a raw function pointer to this
@@ -170,6 +167,23 @@ internal sealed class PrismNativeSpeaker : IDisposable
         available = backend != 0;
     }
 
+    internal PrismNativeSpeaker(Action<string> log, nint context, bool underWine,
+        PrismBackendFactory factory, Func<nint, nint, bool, PrismError> output, Action<nint> shutdown)
+        : this(log, context, 0, output, shutdown)
+    {
+        runningUnderWine = underWine;
+        SelectInitialBackend(factory);
+    }
+
+    private void SelectInitialBackend(PrismBackendFactory factory)
+    {
+        // Keep the factory even if no reader is available yet. A later availability
+        // notification must let the next Speak try again on the calling thread.
+        ownedFactory = factory;
+        backend = CreateBackend(context, runningUnderWine, factory);
+        available = backend != 0;
+    }
+
     /// <summary>
     /// The PRISM_CONFIG_VERSION that <see cref="PrismConfig"/> is declared for.
     /// </summary>
@@ -314,9 +328,9 @@ internal sealed class PrismNativeSpeaker : IDisposable
             available = false;
             if (backend != 0)
             {
-                freeBackend?.Invoke(backend);
-                freeBackend = null;
+                ownedFactory?.Free(backend);
             }
+            ownedFactory = null;
 
             if (context != 0)
             {
@@ -370,7 +384,7 @@ internal sealed class PrismNativeSpeaker : IDisposable
             // selected. Whichever screen reader the player actually has is the one that answers.
             // Under Wine (Steam Proton on Linux) only Prism's Linux bridges are asked for; see
             // CreateBackend.
-            backend = CreateBackend(context, runningUnderWine, PrismBackendFactory.Native);
+            SelectInitialBackend(PrismBackendFactory.Native);
             if (backend == 0)
             {
                 log(runningUnderWine
@@ -379,10 +393,7 @@ internal sealed class PrismNativeSpeaker : IDisposable
                 return;
             }
 
-            freeBackend = Prism.prism_backend_free;
-            var namePtr = Prism.prism_backend_name(backend);
-            var name = Marshal.PtrToStringUTF8(namePtr) ?? "<unknown>";
-            available = true;
+            var name = PrismBackendFactory.Native.Name(backend) ?? "<unknown>";
 
             // Which Prism, and which architecture. The last time a player reported silence it
             // took a disassembler to establish which build they were running, because the DLL
@@ -420,7 +431,7 @@ internal sealed class PrismNativeSpeaker : IDisposable
     /// again until this returns, and it is not allowed to shut the context down, so the actual
     /// reselection happens on the next line the mod speaks.
     /// </summary>
-    private void OnAvailabilityChanged(nint userdata, ulong backendId, nint namePtr, bool isAvailable)
+    internal void OnAvailabilityChanged(nint userdata, ulong backendId, nint namePtr, bool isAvailable)
     {
         try
         {
@@ -442,7 +453,7 @@ internal sealed class PrismNativeSpeaker : IDisposable
     /// </summary>
     private void ReselectIfScreenReadersChanged()
     {
-        if (!screenReadersChanged || context == 0 || freeBackend is null)
+        if (!screenReadersChanged || context == 0 || ownedFactory is not { } factory)
         {
             return;
         }
@@ -453,7 +464,7 @@ internal sealed class PrismNativeSpeaker : IDisposable
         nint replacement;
         try
         {
-            replacement = CreateBackend(context, runningUnderWine, PrismBackendFactory.Native);
+            replacement = CreateBackend(context, runningUnderWine, factory);
         }
         catch (Exception ex)
         {
@@ -469,21 +480,21 @@ internal sealed class PrismNativeSpeaker : IDisposable
             return;
         }
 
-        var replacementName = Marshal.PtrToStringUTF8(Prism.prism_backend_name(replacement)) ?? "<unknown>";
+        var replacementName = factory.Name(replacement) ?? "<unknown>";
         var currentName = backend == 0
             ? null
-            : Marshal.PtrToStringUTF8(Prism.prism_backend_name(backend));
+            : factory.Name(backend);
 
         if (backend != 0 && string.Equals(replacementName, currentName, StringComparison.Ordinal))
         {
             // Still the same reader. create_best always builds a fresh instance, so discard it.
-            freeBackend(replacement);
+            factory.Free(replacement);
             return;
         }
 
         if (backend != 0)
         {
-            freeBackend(backend);
+            factory.Free(backend);
         }
 
         backend = replacement;
@@ -564,20 +575,23 @@ internal sealed class PrismBackendFactory(
     Func<nint, ulong, nint> createById,
     Func<nint, ulong> getFeatures,
     Func<nint, PrismError> initialize,
-    Action<nint> free)
+    Action<nint> free,
+    Func<nint, string?> name)
 {
     public static PrismBackendFactory Native { get; } = new(
         Prism.prism_registry_create_best,
         Prism.prism_registry_create,
         Prism.prism_backend_get_features,
         Prism.prism_backend_initialize,
-        Prism.prism_backend_free);
+        Prism.prism_backend_free,
+        backend => Marshal.PtrToStringUTF8(Prism.prism_backend_name(backend)));
 
     public nint CreateBest(nint context) => createBest(context);
     public nint CreateById(nint context, ulong id) => createById(context, id);
     public ulong GetFeatures(nint backend) => getFeatures(backend);
     public PrismError Initialize(nint backend) => initialize(backend);
     public void Free(nint backend) => free(backend);
+    public string? Name(nint backend) => name(backend);
 }
 
 /// <summary>What <see cref="PrismNativeSpeaker.ProbeAbi"/> observed from the shipped library.</summary>

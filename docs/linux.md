@@ -9,9 +9,10 @@ how it speaks, and what is not supported. Windows packages and Windows behaviour
 - The Accessibility Mod Manager (2.0.17 and newer) installs a separate **Proton package** on
   Linux. `tools/linux/make-proton-package.py` builds it from the release's AMM ZIP; publish it as
   the release's `linuxPackage` (`targetPlatform: proton`) in the catalog.
-- The catalog's `ffviinew` entry must name `FFVII_LAUNCHER.exe` as `exeName`, the program Steam
-  starts. Windows is unaffected: there the manager only checks that the file exists and starts
-  the game through Steam (`steam://run/3837340`).
+- For `ffviinew`, set `exeName` to `FFVII_LAUNCHER.exe`, the program Steam starts.
+  In `probeRules`, change the existing `fileExists` check for `FFVII_LAUNCHER.exe` to
+  `FFVII.exe`. Keep the other checks so the manager still requires both executables
+  and the game data on Windows and Linux.
 - Steam's Play starts the game with Blind Soldier. There is no launcher window to operate.
 - Speech goes through Prism 0.18.3's Linux bridge to the player's screen reader: Orca, or Linda
   (which answers on Orca's D-Bus name), then Speech Dispatcher, then Spiel.
@@ -68,6 +69,9 @@ initializes, and never fall back to the best choice. The log says which:
 
 - `Prism 0.18.3 (x64) initialized. Wine detected: speech uses Prism's Linux bridge Orca.`
 - `Wine detected, but none of Prism's Linux bridges (Orca, Speech Dispatcher, Spiel) is available. Registered backends, ...`
+
+If the reader starts after the game, Blind Soldier tries the bridges again on the first
+line after Prism reports the change. Move to another menu item to trigger a new line.
 
 ### Which Prism
 
