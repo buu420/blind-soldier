@@ -440,6 +440,7 @@ if (args.Contains("--story-coverage-only", StringComparer.OrdinalIgnoreCase))
 
 if (args.Contains("--prism-abi-probe-only", StringComparer.OrdinalIgnoreCase))
 {
+    PrismLinuxBridgeSelectionTests.Run();
     PrismAbiProbeTests.Run();
     Console.WriteLine("Steam 2026 x64 Prism ABI probe passed.");
     return;
@@ -618,6 +619,7 @@ if (args.Contains("--module-tests-only", StringComparer.OrdinalIgnoreCase))
     Steam2026TitleLoadMenuSpeechBridgeTests.Run();
     Steam2026FieldExitNavigationProfileTests.Run();
     PrismAbiProbeTests.Run();
+    PrismLinuxBridgeSelectionTests.Run();
     Console.WriteLine("Steam 2026 x64 module tests passed.");
     return;
 }

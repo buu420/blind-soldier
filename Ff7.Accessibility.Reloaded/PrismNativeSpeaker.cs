@@ -15,12 +15,9 @@ internal sealed class PrismNativeSpeaker : IDisposable
     private nint backend;
     private bool available;
 
-    /// <summary>
-    /// Set only when this instance created the backend itself and therefore owns it. Prism's
-    /// create functions hand ownership to the caller; the test constructors below are given a
-    /// backend they did not create and must not free it.
-    /// </summary>
-    private Action<nint>? freeBackend;
+    // Set for contexts that create and own their backends, including while the first
+    // reader is still starting. A borrowed test handle has no factory and is never freed.
+    private PrismBackendFactory? ownedFactory;
 
     /// <summary>
     /// Held for as long as the Prism context lives. Prism keeps a raw function pointer to this
@@ -39,13 +36,98 @@ internal sealed class PrismNativeSpeaker : IDisposable
     /// <summary>What changed, for the log line written when the selection is revisited.</summary>
     private volatile string? lastAvailabilityChange;
 
+    /// <summary>
+    /// True when the game runs under Wine, which is how Steam's Proton runs it on Linux and the
+    /// Steam Deck. Decided once: the process cannot move between Windows and Wine.
+    /// </summary>
+    private readonly bool runningUnderWine;
+
     public PrismNativeSpeaker(Action<string> log)
     {
         this.log = log;
         output = Prism.prism_backend_output;
         isSpeaking = Prism.prism_backend_is_speaking;
         shutdown = Prism.prism_shutdown;
+        runningUnderWine = RunningUnderWine();
         TryInitialize();
+    }
+
+    /// <summary>
+    /// Prism's backend ids for its Linux bridges, in Prism's own priority order. Under Wine,
+    /// Prism's best choice is UIA or Wine's SAPI: both accept text and report success, and no
+    /// Linux screen reader hears either. Only these bridges reach Orca, Speech Dispatcher or
+    /// Spiel on the Linux desktop. The values are PRISM_BACKEND_ORCA,
+    /// PRISM_BACKEND_SPEECH_DISPATCHER and PRISM_BACKEND_SPIEL from prism.h, unchanged since
+    /// 0.17.
+    /// </summary>
+    internal static readonly ulong[] LinuxBridgeIds =
+    [
+        0x10AA1FC05A17F96C, // Orca
+        0xE3D6F895D949EBFE, // Speech Dispatcher
+        0x478B44F14AD3D89C  // Spiel
+    ];
+
+    private const string LinuxBridgeNames = "Orca, Speech Dispatcher, Spiel";
+
+    /// <summary>PRISM_BACKEND_IS_SUPPORTED_AT_RUNTIME from prism_backend_get_features.</summary>
+    internal const ulong BackendIsSupportedAtRuntime = 1;
+
+    /// <summary>PRISM_ERROR_ALREADY_INITIALIZED, which also means the backend is ready.</summary>
+    internal const PrismError AlreadyInitialized = (PrismError)15;
+
+    /// <summary>
+    /// Wine and Proton export wine_get_version from ntdll; Windows never has. So on Windows
+    /// this is always false and backend selection is exactly what it was before.
+    /// </summary>
+    internal static bool RunningUnderWine()
+    {
+        try
+        {
+            return NativeLibrary.TryLoad("ntdll.dll", out var ntdll) &&
+                NativeLibrary.TryGetExport(ntdll, "wine_get_version", out _);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Creates the backend the mod speaks through. On Windows this is Prism's best choice, as
+    /// it always was. Under Wine it is the first of Prism's Linux bridges that is supported at
+    /// runtime and initializes, or none: settling for UIA or SAPI there would report success
+    /// and stay silent, which is worse than the logged "no backend" path.
+    /// </summary>
+    internal static nint CreateBackend(nint context, bool underWine, PrismBackendFactory prism)
+    {
+        if (!underWine)
+        {
+            return prism.CreateBest(context);
+        }
+
+        foreach (var id in LinuxBridgeIds)
+        {
+            var candidate = prism.CreateById(context, id);
+            if (candidate == 0)
+            {
+                // Not registered in this Prism build (0.18.0 has no Spiel), or not creatable.
+                continue;
+            }
+
+            // Unlike create_best, a backend created by id is not initialized yet.
+            if ((prism.GetFeatures(candidate) & BackendIsSupportedAtRuntime) != 0)
+            {
+                var opened = prism.Initialize(candidate);
+                if (opened == PrismError.Ok || opened == AlreadyInitialized)
+                {
+                    return candidate;
+                }
+            }
+
+            prism.Free(candidate);
+        }
+
+        return 0;
     }
 
     internal PrismNativeSpeaker(
@@ -85,17 +167,47 @@ internal sealed class PrismNativeSpeaker : IDisposable
         available = backend != 0;
     }
 
+    internal PrismNativeSpeaker(Action<string> log, nint context, bool underWine,
+        PrismBackendFactory factory, Func<nint, nint, bool, PrismError> output, Action<nint> shutdown)
+        : this(log, context, 0, output, shutdown)
+    {
+        runningUnderWine = underWine;
+        SelectInitialBackend(factory);
+    }
+
+    private void SelectInitialBackend(PrismBackendFactory factory)
+    {
+        // Keep the factory even if no reader is available yet. A later availability
+        // notification must let the next Speak try again on the calling thread.
+        ownedFactory = factory;
+        backend = CreateBackend(context, runningUnderWine, factory);
+        available = backend != 0;
+    }
+
     /// <summary>
     /// The PRISM_CONFIG_VERSION that <see cref="PrismConfig"/> is declared for.
     /// </summary>
     /// <remarks>
     /// Prism's header undertakes to increment this whenever a field is added to or removed from
     /// the struct, and it has: 1, then 2 when the struct was cut back to the version byte alone,
-    /// then 3 when the registry and availability fields arrived. Whoever brings the DLL forward
+    /// then 3 when the registry and availability fields arrived, then 4 when Prism 0.18.3 appended
+    /// availability_baseline_callback (Prism 1.0 keeps version 4). Whoever brings the DLL forward
     /// moves this and the struct together. The launcher carries the same constant beside its own
     /// copy of the struct, and PrismAbiContract.psm1 holds both copies to one layout.
+    ///
+    /// <para>An older Prism is still accepted: version 3 (Prism 0.18.0, which the Windows packages
+    /// ship) writes its shorter block into the start of this one and reads only that much back.
+    /// The Linux (Proton) package ships Prism 0.18.3, because 0.18.0 registers no Linux bridge at
+    /// all. A version above this one is refused before prism_init.</para>
     /// </remarks>
-    internal const byte SupportedPrismConfigVersion = 3;
+    internal const byte SupportedPrismConfigVersion = 4;
+
+    /// <summary>The oldest PRISM_CONFIG_VERSION whose fields <see cref="PrismConfig"/> starts with.</summary>
+    internal const byte OldestPrismConfigVersion = 3;
+
+    /// <summary>True when this declaration can carry the config block Prism reported.</summary>
+    internal static bool AcceptsPrismConfigVersion(byte version) =>
+        version >= OldestPrismConfigVersion && version <= SupportedPrismConfigVersion;
 
     /// <summary>
     /// Round-trips <see cref="PrismConfig"/> through prism.dll using the same DllImport
@@ -216,9 +328,9 @@ internal sealed class PrismNativeSpeaker : IDisposable
             available = false;
             if (backend != 0)
             {
-                freeBackend?.Invoke(backend);
-                freeBackend = null;
+                ownedFactory?.Free(backend);
             }
+            ownedFactory = null;
 
             if (context != 0)
             {
@@ -238,6 +350,12 @@ internal sealed class PrismNativeSpeaker : IDisposable
         try
         {
             var config = Prism.prism_config_init();
+            if (!AcceptsPrismConfigVersion(config.Version))
+            {
+                log($"Prism initialization refused: the library's config version {config.Version} is " +
+                    $"outside the versions this mod declares ({OldestPrismConfigVersion} to {SupportedPrismConfigVersion}).");
+                return;
+            }
 
             // Ask Prism to watch which screen readers are running. Without this the mod picks a
             // backend at launch and keeps it forever, so a player who starts the game before
@@ -264,22 +382,25 @@ internal sealed class PrismNativeSpeaker : IDisposable
             // Prism walks its registry in descending priority order and returns the first
             // backend that initializes, so a reader that is not running is skipped rather than
             // selected. Whichever screen reader the player actually has is the one that answers.
-            backend = Prism.prism_registry_create_best(context);
+            // Under Wine (Steam Proton on Linux) only Prism's Linux bridges are asked for; see
+            // CreateBackend.
+            SelectInitialBackend(PrismBackendFactory.Native);
             if (backend == 0)
             {
-                log($"Prism did not find a usable backend. {DescribeRegistry()}");
+                log(runningUnderWine
+                    ? $"Wine detected, but none of Prism's Linux bridges ({LinuxBridgeNames}) is available. {DescribeRegistry()}"
+                    : $"Prism did not find a usable backend. {DescribeRegistry()}");
                 return;
             }
 
-            freeBackend = Prism.prism_backend_free;
-            var namePtr = Prism.prism_backend_name(backend);
-            var name = Marshal.PtrToStringUTF8(namePtr) ?? "<unknown>";
-            available = true;
+            var name = PrismBackendFactory.Native.Name(backend) ?? "<unknown>";
 
             // Which Prism, and which architecture. The last time a player reported silence it
             // took a disassembler to establish which build they were running, because the DLL
             // carries no version resource and the two runtimes ship different copies.
-            log($"Prism {DescribeLibrary()} initialized. Backend: {name}");
+            log(runningUnderWine
+                ? $"Prism {DescribeLibrary()} initialized. Wine detected: speech uses Prism's Linux bridge {name}."
+                : $"Prism {DescribeLibrary()} initialized. Backend: {name}");
         }
         catch (Exception ex)
         {
@@ -310,7 +431,7 @@ internal sealed class PrismNativeSpeaker : IDisposable
     /// again until this returns, and it is not allowed to shut the context down, so the actual
     /// reselection happens on the next line the mod speaks.
     /// </summary>
-    private void OnAvailabilityChanged(nint userdata, ulong backendId, nint namePtr, bool isAvailable)
+    internal void OnAvailabilityChanged(nint userdata, ulong backendId, nint namePtr, bool isAvailable)
     {
         try
         {
@@ -332,7 +453,7 @@ internal sealed class PrismNativeSpeaker : IDisposable
     /// </summary>
     private void ReselectIfScreenReadersChanged()
     {
-        if (!screenReadersChanged || context == 0 || freeBackend is null)
+        if (!screenReadersChanged || context == 0 || ownedFactory is not { } factory)
         {
             return;
         }
@@ -343,7 +464,7 @@ internal sealed class PrismNativeSpeaker : IDisposable
         nint replacement;
         try
         {
-            replacement = Prism.prism_registry_create_best(context);
+            replacement = CreateBackend(context, runningUnderWine, factory);
         }
         catch (Exception ex)
         {
@@ -359,21 +480,21 @@ internal sealed class PrismNativeSpeaker : IDisposable
             return;
         }
 
-        var replacementName = Marshal.PtrToStringUTF8(Prism.prism_backend_name(replacement)) ?? "<unknown>";
+        var replacementName = factory.Name(replacement) ?? "<unknown>";
         var currentName = backend == 0
             ? null
-            : Marshal.PtrToStringUTF8(Prism.prism_backend_name(backend));
+            : factory.Name(backend);
 
         if (backend != 0 && string.Equals(replacementName, currentName, StringComparison.Ordinal))
         {
             // Still the same reader. create_best always builds a fresh instance, so discard it.
-            freeBackend(replacement);
+            factory.Free(replacement);
             return;
         }
 
         if (backend != 0)
         {
-            freeBackend(backend);
+            factory.Free(backend);
         }
 
         backend = replacement;
@@ -445,6 +566,34 @@ internal enum PrismError
     Ok = 0
 }
 
+/// <summary>
+/// The Prism calls <see cref="PrismNativeSpeaker.CreateBackend"/> makes, as delegates so the
+/// selection order can be tested without prism.dll or a screen reader.
+/// </summary>
+internal sealed class PrismBackendFactory(
+    Func<nint, nint> createBest,
+    Func<nint, ulong, nint> createById,
+    Func<nint, ulong> getFeatures,
+    Func<nint, PrismError> initialize,
+    Action<nint> free,
+    Func<nint, string?> name)
+{
+    public static PrismBackendFactory Native { get; } = new(
+        Prism.prism_registry_create_best,
+        Prism.prism_registry_create,
+        Prism.prism_backend_get_features,
+        Prism.prism_backend_initialize,
+        Prism.prism_backend_free,
+        backend => Marshal.PtrToStringUTF8(Prism.prism_backend_name(backend)));
+
+    public nint CreateBest(nint context) => createBest(context);
+    public nint CreateById(nint context, ulong id) => createById(context, id);
+    public ulong GetFeatures(nint backend) => getFeatures(backend);
+    public PrismError Initialize(nint backend) => initialize(backend);
+    public void Free(nint backend) => free(backend);
+    public string? Name(nint backend) => name(backend);
+}
+
 /// <summary>What <see cref="PrismNativeSpeaker.ProbeAbi"/> observed from the shipped library.</summary>
 internal sealed class PrismAbiProbeResult
 {
@@ -461,7 +610,9 @@ internal sealed class PrismAbiProbeResult
 /// Mirrors Prism's own PrismConfig field for field. The layout is part of the ABI, not a
 /// convenience: prism_config_init returns this by value and prism_init reads it back, so a
 /// declaration shorter than the real structure hands Prism whatever happens to follow it in
-/// memory. Prism 0.18 reports version 3.
+/// memory. Prism 0.18.0 reports version 3; 0.18.3 and 1.0 report version 4, which appends
+/// <see cref="AvailabilityBaselineCallback"/>. Declaring the longer block keeps both safe: an older
+/// Prism writes and reads only its own prefix of it.
 ///
 /// <para>The availability members are left exactly as prism_config_init sets them, which
 /// leaves the background poll thread switched off. Turning it on would let the mod follow a
@@ -478,6 +629,7 @@ internal struct PrismConfig
     public uint AvailabilityDebounceSamples;
     public uint AvailabilityBackoffMaxMs;
     [MarshalAs(UnmanagedType.I1)] public bool AvailabilityAutoPowerManage;
+    public nint AvailabilityBaselineCallback;
 }
 
 internal static partial class Prism
@@ -497,6 +649,17 @@ internal static partial class Prism
     // else without re-initializing it. Nothing here wants shared voice or rate settings.
     [DllImport("prism.dll", CallingConvention = CallingConvention.Cdecl)]
     public static extern nint prism_registry_create_best(nint ctx);
+
+    // The next three are used only under Wine, to take one of Prism's Linux bridges by id.
+    // create, not acquire, for the same ownership reason as create_best above.
+    [DllImport("prism.dll", CallingConvention = CallingConvention.Cdecl)]
+    public static extern nint prism_registry_create(nint ctx, ulong id);
+
+    [DllImport("prism.dll", CallingConvention = CallingConvention.Cdecl)]
+    public static extern ulong prism_backend_get_features(nint backend);
+
+    [DllImport("prism.dll", CallingConvention = CallingConvention.Cdecl)]
+    public static extern PrismError prism_backend_initialize(nint backend);
 
     [DllImport("prism.dll", CallingConvention = CallingConvention.Cdecl)]
     public static extern nint prism_backend_name(nint backend);

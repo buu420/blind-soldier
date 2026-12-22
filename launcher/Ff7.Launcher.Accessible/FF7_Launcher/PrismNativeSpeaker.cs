@@ -35,6 +35,34 @@ internal sealed class PrismNativeSpeaker : ISpeechOutput, IDisposable
     private PrismBackendFreeDelegate backendFreeNative;
     private PrismErrorStringDelegate errorStringNative;
 
+    // Bound only under Wine, to take one of Prism's Linux bridges by id. Optional so a Windows
+    // start never depends on them.
+    private PrismCreateDelegate createNative;
+    private PrismBackendGetFeaturesDelegate getFeaturesNative;
+    private PrismBackendInitializeDelegate initializeNative;
+
+    /// <summary>
+    /// Prism's backend ids for its Linux bridges, in Prism's own priority order. Under Wine
+    /// (Steam Proton on Linux and the Steam Deck), Prism's best choice is UIA or Wine's SAPI:
+    /// both accept text and report success, and no Linux screen reader hears either. The
+    /// values are PRISM_BACKEND_ORCA, PRISM_BACKEND_SPEECH_DISPATCHER and PRISM_BACKEND_SPIEL
+    /// from prism.h. The mod carries the same list.
+    /// </summary>
+    internal static readonly ulong[] LinuxBridgeIds =
+    {
+        0x10AA1FC05A17F96C, // Orca
+        0xE3D6F895D949EBFE, // Speech Dispatcher
+        0x478B44F14AD3D89C  // Spiel
+    };
+
+    private const string LinuxBridgeNames = "Orca, Speech Dispatcher, Spiel";
+
+    /// <summary>PRISM_BACKEND_IS_SUPPORTED_AT_RUNTIME from prism_backend_get_features.</summary>
+    internal const ulong BackendIsSupportedAtRuntime = 1;
+
+    /// <summary>PRISM_ERROR_ALREADY_INITIALIZED, which also means the backend is ready.</summary>
+    internal const PrismError AlreadyInitialized = (PrismError)15;
+
     private PrismNativeSpeaker(Action<string> log)
     {
         this.log = log ?? delegate { };
@@ -92,10 +120,22 @@ internal sealed class PrismNativeSpeaker : ISpeechOutput, IDisposable
     /// <remarks>
     /// Prism's header undertakes to increment this whenever a field is added to or
     /// removed from the struct, and it has: 1, then 2 when the struct was cut back to the
-    /// version byte alone, then 3 when the registry and availability fields arrived.
-    /// Whoever brings the DLL forward moves this and the struct together.
+    /// version byte alone, then 3 when the registry and availability fields arrived, then 4
+    /// when Prism 0.18.3 appended availability_baseline_callback (Prism 1.0 keeps 4).
+    /// Whoever brings the DLL forward moves this and the struct together. Version 3, which
+    /// the shipped 0.18.0 library reports, is still accepted: it fills only the start of
+    /// the longer block.
     /// </remarks>
-    internal const byte SupportedPrismConfigVersion = 3;
+    internal const byte SupportedPrismConfigVersion = 4;
+
+    /// <summary>The oldest PRISM_CONFIG_VERSION whose fields <see cref="PrismConfig"/> starts with.</summary>
+    internal const byte OldestPrismConfigVersion = 3;
+
+    /// <summary>True when this declaration can carry the config block Prism reported.</summary>
+    internal static bool AcceptsPrismConfigVersion(byte version)
+    {
+        return version >= OldestPrismConfigVersion && version <= SupportedPrismConfigVersion;
+    }
 
     /// <summary>
     /// Round-trips <see cref="PrismConfig"/> through the shipped library using the very
@@ -295,6 +335,15 @@ internal sealed class PrismNativeSpeaker : ISpeechOutput, IDisposable
             BindExports();
 
             var config = configInitNative();
+            if (!AcceptsPrismConfigVersion(config.Version))
+            {
+                log("Prism initialization refused: the library's config version " + config.Version +
+                    " is outside the versions this launcher declares (" + OldestPrismConfigVersion +
+                    " to " + SupportedPrismConfigVersion + ").");
+                ReleaseFailedInitialization();
+                return;
+            }
+
             context = initNative(ref config);
             if (context == IntPtr.Zero)
             {
@@ -303,10 +352,28 @@ internal sealed class PrismNativeSpeaker : ISpeechOutput, IDisposable
                 return;
             }
 
-            backend = createBestNative(context);
+            // Under Wine only Prism's Linux bridges are asked for; see CreateBackend.
+            var underWine = RunningUnderWine();
+            if (underWine && (createNative == null || getFeaturesNative == null || initializeNative == null))
+            {
+                log("Wine detected, but this Prism cannot choose a Linux bridge.");
+                ReleaseFailedInitialization();
+                return;
+            }
+
+            backend = CreateBackend(
+                context,
+                underWine,
+                contextPointer => createBestNative(contextPointer),
+                (contextPointer, id) => createNative(contextPointer, id),
+                backendPointer => getFeaturesNative(backendPointer),
+                backendPointer => initializeNative(backendPointer),
+                backendPointer => backendFreeNative(backendPointer));
             if (backend == IntPtr.Zero)
             {
-                log("Prism did not find an available speech backend.");
+                log(underWine
+                    ? "Wine detected, but none of Prism's Linux bridges (" + LinuxBridgeNames + ") is available."
+                    : "Prism did not find an available speech backend.");
                 ReleaseFailedInitialization();
                 return;
             }
@@ -319,7 +386,10 @@ internal sealed class PrismNativeSpeaker : ISpeechOutput, IDisposable
             available = true;
 
             var name = PtrToStringUtf8(backendNameNative(backend));
-            log("Prism initialized. Backend: " + (string.IsNullOrEmpty(name) ? "<unknown>" : name));
+            name = string.IsNullOrEmpty(name) ? "<unknown>" : name;
+            log(underWine
+                ? "Prism initialized. Wine detected: speech uses Prism's Linux bridge " + name + "."
+                : "Prism initialized. Backend: " + name);
         }
         catch (Exception exception)
         {
@@ -343,6 +413,71 @@ internal sealed class PrismNativeSpeaker : ISpeechOutput, IDisposable
         stopNative = GetExport<PrismBackendStopDelegate>("prism_backend_stop");
         backendFreeNative = GetExport<PrismBackendFreeDelegate>("prism_backend_free");
         errorStringNative = GetExport<PrismErrorStringDelegate>("prism_error_string");
+        createNative = TryGetExport<PrismCreateDelegate>("prism_registry_create");
+        getFeaturesNative = TryGetExport<PrismBackendGetFeaturesDelegate>("prism_backend_get_features");
+        initializeNative = TryGetExport<PrismBackendInitializeDelegate>("prism_backend_initialize");
+    }
+
+    private T TryGetExport<T>(string name) where T : class
+    {
+        var address = GetProcAddress(library, name);
+        return address == IntPtr.Zero
+            ? null
+            : (T)(object)Marshal.GetDelegateForFunctionPointer(address, typeof(T));
+    }
+
+    /// <summary>
+    /// Wine and Proton export wine_get_version from ntdll; Windows never has. So on Windows
+    /// this is always false and backend selection is exactly what it was before.
+    /// </summary>
+    internal static bool RunningUnderWine()
+    {
+        var ntdll = GetModuleHandle("ntdll.dll");
+        return ntdll != IntPtr.Zero && GetProcAddress(ntdll, "wine_get_version") != IntPtr.Zero;
+    }
+
+    /// <summary>
+    /// Creates the backend the launcher speaks through. On Windows this is Prism's best choice,
+    /// as it always was. Under Wine it is the first of Prism's Linux bridges that is supported
+    /// at runtime and initializes, or none: settling for UIA or SAPI there would report
+    /// success and stay silent.
+    /// </summary>
+    internal static IntPtr CreateBackend(
+        IntPtr context,
+        bool underWine,
+        Func<IntPtr, IntPtr> createBest,
+        Func<IntPtr, ulong, IntPtr> createById,
+        Func<IntPtr, ulong> getFeatures,
+        Func<IntPtr, PrismError> initialize,
+        Action<IntPtr> free)
+    {
+        if (!underWine)
+        {
+            return createBest(context);
+        }
+
+        foreach (var id in LinuxBridgeIds)
+        {
+            var candidate = createById(context, id);
+            if (candidate == IntPtr.Zero)
+            {
+                continue;
+            }
+
+            // Unlike create_best, a backend created by id is not initialized yet.
+            if ((getFeatures(candidate) & BackendIsSupportedAtRuntime) != 0)
+            {
+                var opened = initialize(candidate);
+                if (opened == PrismError.Ok || opened == AlreadyInitialized)
+                {
+                    return candidate;
+                }
+            }
+
+            free(candidate);
+        }
+
+        return IntPtr.Zero;
     }
 
     private T GetExport<T>(string name) where T : class
@@ -431,6 +566,9 @@ internal sealed class PrismNativeSpeaker : ISpeechOutput, IDisposable
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool FreeLibrary(IntPtr module);
 
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, EntryPoint = "GetModuleHandleW")]
+    private static extern IntPtr GetModuleHandle(string moduleName);
+
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate PrismConfig PrismConfigInitDelegate();
 
@@ -445,6 +583,15 @@ internal sealed class PrismNativeSpeaker : ISpeechOutput, IDisposable
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate IntPtr PrismBackendNameDelegate(IntPtr backend);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate IntPtr PrismCreateDelegate(IntPtr context, ulong id);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate ulong PrismBackendGetFeaturesDelegate(IntPtr backend);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate PrismError PrismBackendInitializeDelegate(IntPtr backend);
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate PrismError PrismBackendOutputDelegate(
@@ -498,7 +645,11 @@ internal sealed class PrismAbiProbeResult
 /// MarshalDirectiveException; the mod runs on .NET 8 and does not hit that rule. Do not
 /// "tidy" this to match the mod.</para>
 ///
-/// <para>Natural alignment is required — no <c>Pack</c> — giving 32 bytes on x86.</para>
+/// <para>Natural alignment is required — no <c>Pack</c> — giving 36 bytes on x86 for
+/// version 4 (Prism 0.18.3 and 1.0), which appended <c>availability_baseline_callback</c>.
+/// The shipped Prism 0.18.0 reports version 3 and writes only its own 32 bytes into
+/// this larger block, which is safe; a newer, larger block would not be, hence the
+/// version check after <c>prism_config_init</c>.</para>
 /// </remarks>
 [StructLayout(LayoutKind.Sequential)]
 internal struct PrismConfig
@@ -511,4 +662,5 @@ internal struct PrismConfig
     public uint AvailabilityDebounceSamples;
     public uint AvailabilityBackoffMaxMs;
     public byte AvailabilityAutoPowerManage;
+    public IntPtr AvailabilityBaselineCallback;
 }

@@ -481,6 +481,7 @@ if (args.Contains("--story-coverage-only", StringComparer.OrdinalIgnoreCase))
 
 if (args.Contains("--prism-abi-probe-only", StringComparer.OrdinalIgnoreCase))
 {
+    PrismLinuxBridgeSelectionTests.Run();
     PrismAbiProbeTests.Run();
     Console.WriteLine("FFVII x86 Prism ABI probe passed.");
     return;
@@ -1558,6 +1559,7 @@ Ff7.Accessibility.Reloaded.Tests.LegacyStartupDiagnosticsTests.Run();
 AssertOpeningMoviePathResolverUsesFfnxOverrideOnlyWhenLoaded();
 AssertOpeningMovieActivityUsesNativeStateForVirtualFfnxMovies();
 AssertPrismBackendOutputIsSerialized();
+PrismLinuxBridgeSelectionTests.Run();
 AssertMenuTextRenderDiagnosticsFiltersAndDedupes();
 AssertRenderedMenuTextSpeechTrackerPrefersHighlightedText();
 PartyFormationSpeechTrackerTests.Run();

@@ -32,6 +32,7 @@ internal static class Program
         Run("failed Prism delivery is retried and accepted delivery is deduplicated", FailedDeliveryIsRetried);
         Run("Prism receives serialized null-terminated UTF-8", PrismReceivesSerializedUtf8);
         Run("Prism dependency path must be absolute", PrismDependencyPathMustBeAbsolute);
+        Run("Windows keeps Prism's best choice; Wine takes only a Linux bridge", WineTakesOnlyALinuxBridge);
         Run("Prism ABI round-trips through the launcher binding against the shipped library", PrismAbiRoundTripsAgainstTheShippedLibrary);
         Run("settings controls expose visible labels and values", SettingsControlsExposeVisibleLabelsAndValues);
         Run("GOG settings stay separate from Steam settings", GogSettingsStaySeparate);
@@ -143,6 +144,53 @@ internal static class Program
         AssertTrue(libraryFreed);
     }
 
+    private static void WineTakesOnlyALinuxBridge()
+    {
+        const ulong orca = 0x10AA1FC05A17F96C;
+        const ulong speechDispatcher = 0xE3D6F895D949EBFE;
+        var calls = new List<string>();
+        Func<IntPtr, IntPtr> createBest = context => { calls.Add("best"); return new IntPtr(100); };
+        Func<IntPtr, ulong, IntPtr> createById = (context, id) =>
+        {
+            calls.Add("create:" + id.ToString("X"));
+            return id == orca ? new IntPtr(200) : id == speechDispatcher ? new IntPtr(201) : IntPtr.Zero;
+        };
+        // Orca is registered but not running; Speech Dispatcher is available.
+        Func<IntPtr, ulong> features = backend =>
+        {
+            calls.Add("features");
+            return backend == new IntPtr(201) ? PrismNativeSpeaker.BackendIsSupportedAtRuntime : 0UL;
+        };
+        Func<IntPtr, PrismError> initialize = backend => { calls.Add("initialize"); return PrismError.Ok; };
+        Action<IntPtr> free = backend => calls.Add("free");
+
+        AssertEqual(new IntPtr(100), PrismNativeSpeaker.CreateBackend(
+            new IntPtr(1), false, createBest, createById, features, initialize, free));
+        AssertEqual("best", string.Join(",", calls));
+
+        calls.Clear();
+        AssertEqual(new IntPtr(201), PrismNativeSpeaker.CreateBackend(
+            new IntPtr(1), true, createBest, createById, features, initialize, free));
+        AssertEqual("create:" + orca.ToString("X") + ",features,free,create:" +
+            speechDispatcher.ToString("X") + ",features,initialize", string.Join(",", calls));
+
+        // No bridge available: nothing, and never Prism's best choice.
+        calls.Clear();
+        AssertEqual(IntPtr.Zero, PrismNativeSpeaker.CreateBackend(
+            new IntPtr(1), true, createBest, (context, id) => IntPtr.Zero, features, initialize, free));
+        AssertFalse(calls.Contains("best"));
+
+        var ntdll = GetModuleHandleW("ntdll.dll");
+        AssertEqual(ntdll != IntPtr.Zero && GetProcAddress(ntdll, "wine_get_version") != IntPtr.Zero,
+            PrismNativeSpeaker.RunningUnderWine());
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr GetModuleHandleW(string moduleName);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Ansi)]
+    private static extern IntPtr GetProcAddress(IntPtr module, string procedureName);
+
     private static void PrismDependencyPathMustBeAbsolute()
     {
         AssertFalse(PrismNativeSpeaker.IsAbsoluteLibraryPath("prism.dll"));
@@ -163,7 +211,8 @@ internal static class Program
         var library = Path.Combine(AppDomain.CurrentDomain.BaseDirectory,
             "launcher_accessibility", "native", "x86", "FFVII_LAUNCHER.prism.x86.dll");
         AssertTrue(File.Exists(library));
-        AssertEqual(32, Marshal.SizeOf(typeof(PrismConfig)));
+        // Version 4's 36 bytes; the shipped 0.18.0 library fills the first 32 (version 3).
+        AssertEqual(36, Marshal.SizeOf(typeof(PrismConfig)));
 
         var startInfo = new ProcessStartInfo(
             typeof(Program).Assembly.Location,
@@ -215,9 +264,10 @@ internal static class Program
             }
         }
 
-        AssertEqual("32", Evidence(evidence, "PRISM_CONFIG_SIZE"));
-        AssertEqual(PrismNativeSpeaker.SupportedPrismConfigVersion.ToString(),
-            Evidence(evidence, "PRISM_CONFIG_VERSION"));
+        AssertEqual("36", Evidence(evidence, "PRISM_CONFIG_SIZE"));
+        // The declaration covers 3 (the shipped Prism 0.18.0) through 4 (0.18.3 and 1.0).
+        AssertTrue(PrismNativeSpeaker.AcceptsPrismConfigVersion(
+            byte.Parse(Evidence(evidence, "PRISM_CONFIG_VERSION"))));
         AssertEqual("True", Evidence(evidence, "PRISM_CONTEXT_CREATED"));
         AssertEqual("True", Evidence(evidence, "PRISM_SHUTDOWN_COMPLETED"));
     }

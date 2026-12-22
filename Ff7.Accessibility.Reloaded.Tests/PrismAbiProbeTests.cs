@@ -25,7 +25,9 @@ internal static class PrismAbiProbeTests
 
     public static void Run()
     {
-        var expectedSize = nint.Size == 4 ? 32 : 48;
+        // PRISM_CONFIG_VERSION 4 (Prism 0.18.3 and 1.0). The Windows packages' 0.18.0 reports 3
+        // and fills only the first 32 (x86) or 48 (x64) bytes.
+        var expectedSize = nint.Size == 4 ? 36 : 56;
         AssertEqual(expectedSize, Marshal.SizeOf<PrismConfig>(), "marshalled PrismConfig size in this process");
 
         var library = Path.Combine(AppContext.BaseDirectory, "prism.dll");
@@ -80,10 +82,13 @@ internal static class PrismAbiProbeTests
 
         AssertEqual(nint.Size.ToString(), Evidence(evidence, "PRISM_POINTER_SIZE"), "probe pointer size");
         AssertEqual(expectedSize.ToString(), Evidence(evidence, "PRISM_CONFIG_SIZE"), "probe PrismConfig size");
-        AssertEqual(
-            PrismNativeSpeaker.SupportedPrismConfigVersion.ToString(),
-            Evidence(evidence, "PRISM_CONFIG_VERSION"),
-            "PRISM_CONFIG_VERSION reported by prism_config_init");
+        var reportedVersion = Evidence(evidence, "PRISM_CONFIG_VERSION");
+        if (!byte.TryParse(reportedVersion, out var version) || !PrismNativeSpeaker.AcceptsPrismConfigVersion(version))
+        {
+            throw new InvalidOperationException(
+                $"PRISM_CONFIG_VERSION reported by prism_config_init is {reportedVersion}; this declaration covers " +
+                $"{PrismNativeSpeaker.OldestPrismConfigVersion} to {PrismNativeSpeaker.SupportedPrismConfigVersion}.");
+        }
         AssertEqual("True", Evidence(evidence, "PRISM_CONTEXT_CREATED"), "prism_init returned a context");
         AssertEqual("True", Evidence(evidence, "PRISM_SHUTDOWN_COMPLETED"), "prism_shutdown returned");
 

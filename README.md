@@ -539,13 +539,15 @@ instead of reading unverified game memory.
 
 ## Installation
 
-Choose one download from the
+For Linux, follow the [Steam Proton instructions](#linux-steam-proton-and-steam-deck).
+
+For Windows, choose one download from the
 [Blind Soldier Releases page](https://github.com/buu420/blind-soldier/releases):
 
-- [Blind-Soldier-Portable.zip](https://github.com/buu420/blind-soldier/releases/download/v1.0.8/Blind-Soldier-Portable.zip)
+- [Blind-Soldier-Portable.zip](https://github.com/buu420/blind-soldier/releases/download/v1.0.9/Blind-Soldier-Portable.zip)
   is the complete dual-runtime package. Use it for Steam 2026 x64 or when one
   extracted package must support both x86 and x64 installations.
-- [Blind-Soldier-2013-x86-Portable.zip](https://github.com/buu420/blind-soldier/releases/download/v1.0.8/Blind-Soldier-2013-x86-Portable.zip)
+- [Blind-Soldier-2013-x86-Portable.zip](https://github.com/buu420/blind-soldier/releases/download/v1.0.9/Blind-Soldier-2013-x86-Portable.zip)
   is the smaller legacy-only package. Use it for the 2013 x86 game, including
   stock 7th Heaven/FFNx. It deliberately contains no Steam 2026 launcher or
   x64 files.
@@ -628,6 +630,17 @@ release does not ship a Windows system DLL.
 
 On a successful load, Prism announces that Final Fantasy VII accessibility is
 active.
+
+### Linux (Steam Proton and Steam Deck)
+
+For Steam 2026 on Linux, use Accessibility Mod Manager 2.0.17 or later.
+Choose Final Fantasy VII (2026) and install Blind Soldier. Follow the manager's
+Steam launch instructions, select Proton 11.0 or a newer stable Proton, and
+press Play in Steam. The game opens directly. Speech goes to Orca (or Linda),
+Speech Dispatcher or Spiel. Proton Experimental has caused crashes.
+
+See the [Linux guide](docs/linux.md) for language and resolution settings.
+The 2013 edition and 7th Heaven remain Windows only. Steam Deck testing is pending.
 
 ## Language support
 
